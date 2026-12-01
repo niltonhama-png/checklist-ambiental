@@ -8,11 +8,13 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const idCurto = () => Math.random().toString(36).slice(2, 8);
 const hojeISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 function dataExtenso(iso) { if (!iso) return ''; const [a, m, d] = iso.split('-'); return `${d} de ${MESES[+m - 1]} de ${a}`; }
 function dataBR(iso) { if (!iso) return ''; const [a, m, d] = iso.split('-'); return `${d}/${m}/${a}`; }
 function dataHoraBR(ts) { const d = new Date(ts); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+const semAcento = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -26,50 +28,96 @@ function overlay(msg) {
 
 const PRAZOS = ['', 'Imediato', '7 dias', '15 dias', '30 dias', '60 dias', '90 dias', '180 dias'];
 
+/* ---------- logos do relatório ---------- */
+const LOGOS_PADRAO = {
+  'p-agrohama': { id: 'p-agrohama', nome: 'Agrohama', src: 'img/logo-agrohama.jpg', w: 900, h: 505, fmt: 'JPEG' },
+  'p-loren': { id: 'p-loren', nome: 'Loren Alvarenga', src: 'img/logo-loren.jpg', w: 800, h: 416, fmt: 'JPEG' },
+};
+const LOGOS_INICIAIS = { esq: 'p-agrohama', dir: 'p-loren', cliente: '' };
+const ROTULO_SLOT = { esq: 'Esquerda', dir: 'Direita', cliente: 'Cliente (centro da capa)' };
+
 /* ---------- configuração (localStorage) ---------- */
 function lerConfig() {
   let c = {};
   try { c = JSON.parse(localStorage.getItem('config') || '{}'); } catch (e) { /* vazio */ }
   return {
     emissor: { ...EMISSOR_PADRAO, ...(c.emissor || {}) },
-    teams: { ...TEAMS_CONFIG_PADRAO, subpasta: 'Relatórios de Inspeção', porFazenda: true, auto: true, ...(c.teams || {}) },
+    teams: { ...TEAMS_CONFIG_PADRAO, subpasta: 'Relatórios de Inspeção', auto: true, ...(c.teams || {}) },
+    logos: c.logos || null, // { modo, slots } padrão para novas inspeções
   };
 }
 function salvarConfig(c) { try { localStorage.setItem('config', JSON.stringify(c)); } catch (e) { toast('Não foi possível salvar a configuração'); } }
 let CONFIG = lerConfig();
+const teamsConfigurado = () => !!(CONFIG.teams.clientId && CONFIG.teams.tenantId && CONFIG.teams.teamId && CONFIG.teams.channelId);
 
 /* ---------- modelo da inspeção ---------- */
 function novaInspecao() {
-  return {
+  return normalizar({
     id: uid(), criadoEm: Date.now(), atualizadoEm: Date.now(), status: 'andamento',
-    resp: {}, inst: {}, instNomes: {},
+    resp: {}, instNomes: {}, secInst: {}, grpInst: {}, secNA: {},
     dados: { empresa: '', fazenda: '', data: hojeISO(), cidade: CONFIG.emissor.cidade, responsavel: '', cargoResp: 'Gerente da propriedade', obsGerais: '' },
     assinaturas: { prof: null, resp: null },
+    logosModo: CONFIG.logos?.modo || 'padrao',
+    logos: { ...LOGOS_INICIAIS, ...(CONFIG.logos?.slots || {}) },
+    destino: null,
     teams: null,
-  };
+  });
 }
 
-/** Monta os blocos de itens da seção (com instâncias repetíveis e numeração sequencial). */
-function blocosDaSecao(insp, sec) {
-  const blocos = []; let n = 0;
-  sec.grupos.forEach((g, gIdx) => {
-    const qtd = g.repetivel ? Math.max(0, insp.inst[`${sec.id}:${gIdx}`] ?? 1) : 1;
-    for (let i = 0; i < qtd; i++) {
-      const instKey = `${sec.id}:${gIdx}:${i}`;
-      const rotulo = g.repetivel ? `${g.rotulo} ${i + 1}` : (g.rotulo || '');
-      blocos.push({
-        gIdx, inst: i, instKey, repetivel: !!g.repetivel, rotulo, rotuloBase: g.rotulo || '', qtd,
-        nomeInst: insp.instNomes[instKey] || '',
-        itens: g.itens.map((texto, iIdx) => ({ key: `${instKey}:${iIdx}`, num: `${sec.id}.${++n}`, texto })),
-      });
+/** Garante os campos novos e converte inspeções da versão anterior. */
+function normalizar(insp) {
+  insp.resp = insp.resp || {}; insp.instNomes = insp.instNomes || {};
+  insp.secInst = insp.secInst || {}; insp.grpInst = insp.grpInst || {}; insp.secNA = insp.secNA || {};
+  insp.assinaturas = insp.assinaturas || { prof: null, resp: null };
+  insp.logosModo = insp.logosModo || 'padrao';
+  insp.logos = { ...LOGOS_INICIAIS, ...(insp.logos || {}) };
+  if (insp.inst) { // versão 1: contador de blocos repetíveis -> lista de ids (mantém as chaves antigas)
+    for (const [k, n] of Object.entries(insp.inst)) {
+      if (!insp.grpInst[k]) insp.grpInst[k] = Array.from({ length: Math.max(0, n) }, (_, i) => String(i));
     }
-  });
-  return blocos;
+    delete insp.inst;
+  }
+  return insp;
 }
-const itensDaSecao = (insp, sec) => blocosDaSecao(insp, sec).flatMap((b) => b.itens.map((it) => ({ ...it, bloco: b })));
+
+/* Cada item numerado pode ter vários "locais" (ex.: 2 postos de combustível).
+ * O primeiro local usa o prefixo "<id>"; os demais "<id>~<código>".
+ * Grupos repetíveis (ex.: poços) funcionam do mesmo jeito dentro de cada local. */
+const prefixoLocal = (secId, sid) => (sid === '0' ? String(secId) : `${secId}~${sid}`);
+const idsLocais = (insp, sec) => insp.secInst[sec.id] || ['0'];
+const idsGrupo = (insp, prefixo, gIdx, g) => (g.repetivel ? (insp.grpInst[`${prefixo}:${gIdx}`] ?? ['0']) : ['0']);
+
+function estruturaSecao(insp, sec) {
+  let n = 0;
+  const sids = idsLocais(insp, sec);
+  return sids.map((sid, li) => {
+    const prefixo = prefixoLocal(sec.id, sid);
+    const blocos = [];
+    sec.grupos.forEach((g, gIdx) => {
+      idsGrupo(insp, prefixo, gIdx, g).forEach((gid) => {
+        const instKey = `${prefixo}:${gIdx}:${gid}`;
+        blocos.push({
+          gIdx, gid, instKey, grpKey: `${prefixo}:${gIdx}`, repetivel: !!g.repetivel, rotulo: g.rotulo || '',
+          nomeInst: insp.instNomes[instKey] || '',
+          itens: g.itens.map((texto, iIdx) => ({ key: `${instKey}:${iIdx}`, num: `${sec.id}.${++n}`, texto })),
+        });
+      });
+    });
+    return { sid, prefixo, idx: li, nome: insp.instNomes['S:' + prefixo] || '', multi: sids.length > 1, blocos };
+  });
+}
+const itensDaSecao = (insp, sec) => estruturaSecao(insp, sec).flatMap((l) => l.blocos.flatMap((b) => b.itens.map((it) => ({ ...it, bloco: b, local: l }))));
+
+/** Descrição de onde o subitem está: "Posto de Abastecimento – Sede · Poço Artesiano – Poço 2" */
+function descLocal(sec, it) {
+  let s = sec.titulo + (it.local.nome ? ' – ' + it.local.nome : '');
+  if (it.bloco.repetivel) s += ' · ' + it.bloco.rotulo + (it.bloco.nomeInst ? ' – ' + it.bloco.nomeInst : '');
+  return s;
+}
 
 function contar(insp, sec) {
   const itens = itensDaSecao(insp, sec);
+  if (insp.secNA[sec.id]) return { total: itens.length, C: 0, NC: 0, NA: itens.length, resp: itens.length };
   const c = { total: itens.length, C: 0, NC: 0, NA: 0 };
   itens.forEach((it) => { const r = insp.resp[it.key]?.r; if (r) c[r]++; });
   c.resp = c.C + c.NC + c.NA;
@@ -80,6 +128,24 @@ function contarTudo(insp) {
 }
 const pctConf = (c) => (c.C + c.NC ? Math.round((c.C / (c.C + c.NC)) * 100) : null);
 
+/** Lista numerada das não conformidades (mesma numeração no PDF e nos nomes das fotos enviadas). */
+function listarNCs(insp, fotos) {
+  const por = {};
+  fotos.slice().sort((a, b) => a.ts - b.ts).forEach((f) => { (por[f.key] = por[f.key] || []).push(f); });
+  const letra = (i) => (i < 26 ? String.fromCharCode(97 + i) : String(i + 1));
+  const ncs = [];
+  CHECKLIST.forEach((s) => {
+    if (insp.secNA[s.id]) return;
+    itensDaSecao(insp, s).forEach((it) => {
+      const r = insp.resp[it.key];
+      if (r?.r !== 'NC') return;
+      const cod = 'NC-' + String(ncs.length + 1).padStart(2, '0');
+      ncs.push({ sec: s, it, r, cod, local: descLocal(s, it), fotos: (por[it.key] || []).map((f, i) => ({ ...f, letra: letra(i) })) });
+    });
+  });
+  return ncs;
+}
+
 /* ---------- estado atual ---------- */
 let INSP = null;
 let salvarTimer;
@@ -87,8 +153,7 @@ async function carregarAtual() {
   const id = localStorage.getItem('inspAtual');
   if (id) INSP = await DB.get('inspecoes', id);
   if (!INSP) { INSP = novaInspecao(); await salvarJa(); }
-  // migração/compatibilidade
-  INSP.instNomes = INSP.instNomes || {}; INSP.inst = INSP.inst || {};
+  normalizar(INSP);
 }
 async function salvarJa() {
   clearTimeout(salvarTimer);
@@ -97,6 +162,7 @@ async function salvarJa() {
   catch (e) { toast('Erro ao salvar: ' + e.message, 5000); }
 }
 function salvarDepois() { clearTimeout(salvarTimer); salvarTimer = setTimeout(salvarJa, 500); }
+function marcarEditada() { if (INSP.status === 'finalizada') INSP.status = 'andamento'; }
 window.addEventListener('pagehide', () => { if (INSP) DB.put('inspecoes', INSP); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && INSP) DB.put('inspecoes', INSP); });
 
@@ -106,6 +172,7 @@ function ir(hash) { if (location.hash === hash) render(); else location.hash = h
 window.addEventListener('hashchange', render);
 
 async function render() {
+  fecharSheet();
   const h = location.hash || '#/';
   const m = h.match(/^#\/s\/(\d+)/);
   window.scrollTo(0, 0);
@@ -116,6 +183,20 @@ async function render() {
   if (h.startsWith('#/config')) return telaConfig();
   return telaInicio();
 }
+
+/* ---------- painel inferior (menus de escolha) ---------- */
+function abrirSheet(titulo, corpo) {
+  fecharSheet();
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg'; bg.id = 'sheet';
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(titulo)}">
+    <div class="sheet-head"><b>${esc(titulo)}</b><button class="sheet-x" data-fechar aria-label="Fechar">×</button></div>
+    <div class="sheet-body">${corpo}</div></div>`;
+  bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-fechar]')) fecharSheet(); });
+  document.body.appendChild(bg);
+  return bg;
+}
+function fecharSheet() { $('#sheet')?.remove(); }
 
 /* =========================================================
  * TELA INICIAL – itens numerados
@@ -152,18 +233,25 @@ function telaInicio() {
     </div>
 
     <div class="secao-titulo">Itens da inspeção</div>
+    <p class="dica-na">Toque no nome para abrir os subitens. Use <b>N/A</b> quando a estrutura não existir na propriedade.</p>
     <div class="lista-secoes">
       ${CHECKLIST.map((s) => {
-        const c = contar(INSP, s);
-        const cls = c.NC ? 'com-nc' : c.resp === c.total && c.total ? 'completa' : c.resp ? 'iniciada' : '';
-        return `<button class="secao-btn ${cls}" data-secao="${s.id}">
-          <div class="secao-num">${s.id}</div>
-          <div class="secao-info">
-            <div class="secao-nome">${esc(s.titulo)}</div>
-            <div class="secao-meta">${c.resp}/${c.total} respondidos ${c.NC ? `<span class="badge-nc">${c.NC} NC</span>` : ''} ${c.resp === c.total && c.total ? '✓' : ''}</div>
-          </div>
-          <div class="chev">›</div>
-        </button>`;
+        const c = contar(INSP, s), na = !!INSP.secNA[s.id];
+        const locais = idsLocais(INSP, s).length;
+        const cls = na ? 'na' : c.NC ? 'com-nc' : c.resp === c.total && c.total ? 'completa' : c.resp ? 'iniciada' : '';
+        const meta = na
+          ? '<span class="badge-na">Não se aplica</span>'
+          : `${c.resp}/${c.total} respondidos ${c.NC ? `<span class="badge-nc">${c.NC} NC</span>` : ''} ${c.resp === c.total && c.total ? '✓' : ''}`;
+        return `<div class="secao-linha ${cls}">
+          <button class="secao-btn" data-secao="${s.id}">
+            <div class="secao-num">${s.id}</div>
+            <div class="secao-info">
+              <div class="secao-nome">${esc(s.titulo)}</div>
+              <div class="secao-meta">${meta}${locais > 1 && !na ? ` <span class="badge-loc">${locais} locais</span>` : ''}</div>
+            </div>
+          </button>
+          <button class="na-btn ${na ? 'on' : ''}" data-na="${s.id}" aria-pressed="${na}" aria-label="${na ? 'Desfazer Não se aplica' : 'Marcar item inteiro como Não se aplica'}: ${esc(s.titulo)}">N/A</button>
+        </div>`;
       }).join('')}
     </div>
 
@@ -173,7 +261,10 @@ function telaInicio() {
     <button class="btn btn-pri" data-acao="finalizar">📄 Finalizar e gerar relatório</button>
   </div></div>`;
 
+  app.oninput = app.onchange = null;
   app.onclick = async (e) => {
+    const na = e.target.closest('[data-na]');
+    if (na) return alternarNA(+na.dataset.na);
     const s = e.target.closest('[data-secao]'); if (s) return ir('#/s/' + s.dataset.secao);
     const a = e.target.closest('[data-acao]')?.dataset.acao;
     if (a === 'finalizar') ir('#/finalizar');
@@ -186,6 +277,22 @@ function telaInicio() {
   };
 }
 
+/** Marca/desmarca o item numerado inteiro como "Não se aplica" (as respostas dos subitens são preservadas). */
+async function alternarNA(secId) {
+  const sec = CHECKLIST.find((s) => s.id === secId);
+  if (INSP.secNA[secId]) {
+    delete INSP.secNA[secId];
+    toast(`Item ${secId} voltou a ser avaliado`);
+  } else {
+    const c = contar(INSP, sec);
+    if ((c.C || c.NC) && !confirm(`O item ${secId} já tem respostas. Marcar o item inteiro como "Não se aplica"?\n\nAs respostas ficam guardadas e voltam se você desfizer.`)) return;
+    INSP.secNA[secId] = true;
+    toast(`Item ${secId} marcado como Não se aplica · toque em N/A de novo para desfazer`, 3500);
+  }
+  marcarEditada(); await salvarJa();
+  const y = window.scrollY; await render(); window.scrollTo(0, y);
+}
+
 /* =========================================================
  * TELA DA SEÇÃO – subitens com Conforme / Não conforme / N/A
  * ========================================================= */
@@ -193,6 +300,9 @@ let FOTOS_CACHE = {}; // key -> [foto]
 async function carregarFotos() {
   FOTOS_CACHE = {};
   (await DB.fotosDa(INSP.id)).sort((a, b) => a.ts - b.ts).forEach((f) => { (FOTOS_CACHE[f.key] = FOTOS_CACHE[f.key] || []).push(f); });
+}
+function nomesResponsaveis() {
+  return [...new Set(Object.values(INSP.resp).map((r) => (r?.quem || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
 function htmlItem(it) {
@@ -208,8 +318,12 @@ function htmlItem(it) {
     ${r.r === 'NC' ? `<div class="nc-box">
       <div><label class="lbl" for="obs-${it.key}">Observações</label>
         <textarea id="obs-${it.key}" data-campo="obs" placeholder="Descreva a não conformidade e a ação recomendada…">${esc(r.obs || '')}</textarea></div>
-      <div><label class="lbl" for="prz-${it.key}">Prazo para adequação</label>
-        <select id="prz-${it.key}" data-campo="prazo">${PRAZOS.map((p) => `<option value="${p}" ${p === (r.prazo || '') ? 'selected' : ''}>${p || 'Não definido'}</option>`).join('')}</select></div>
+      <div class="form-grid duas">
+        <div><label class="lbl" for="quem-${it.key}">Responsável pela execução <span class="opc">(opcional)</span></label>
+          <input type="text" id="quem-${it.key}" data-campo="quem" list="dl-quem" value="${esc(r.quem || '')}" placeholder="Nome de quem vai executar" autocomplete="off"></div>
+        <div><label class="lbl" for="prz-${it.key}">Prazo para adequação</label>
+          <select id="prz-${it.key}" data-campo="prazo">${PRAZOS.map((p) => `<option value="${p}" ${p === (r.prazo || '') ? 'selected' : ''}>${p || 'Não definido'}</option>`).join('')}</select></div>
+      </div>
       <div class="foto-acoes">
         <button class="b-cam" data-foto="cam">📷 Tirar foto</button>
         <button class="b-gal" data-foto="gal" title="Escolher da galeria">🖼️ Galeria</button>
@@ -225,32 +339,52 @@ async function telaSecao(id) {
   await carregarFotos();
   const idx = CHECKLIST.indexOf(sec);
   const ant = CHECKLIST[idx - 1], prox = CHECKLIST[idx + 1];
+  const na = !!INSP.secNA[id];
 
-  const blocos = blocosDaSecao(INSP, sec);
   let html = '';
-  sec.grupos.forEach((g, gIdx) => {
-    const bs = blocos.filter((b) => b.gIdx === gIdx);
-    bs.forEach((b) => {
-      if (b.rotulo) {
-        html += `<div class="grupo-rotulo">${esc(b.rotulo)}
-          ${b.repetivel ? `<input type="text" data-instnome="${b.instKey}" value="${esc(b.nomeInst)}" placeholder="Identificação (opcional)">` : ''}
-          ${b.repetivel && b.inst === b.qtd - 1 ? `<button class="b-rem" data-reminst="${sec.id}:${gIdx}">Remover</button>` : ''}
-        </div>`;
-      }
-      html += b.itens.map(htmlItem).join('');
+  if (na) {
+    html = `<div class="na-banner">
+      <b>Este item foi marcado como “Não se aplica”.</b>
+      <p>No relatório ele aparece como não aplicável à propriedade, sem os subitens. As respostas que já existiam continuam guardadas.</p>
+      <button class="btn btn-ghost" data-desfazna>Desfazer e avaliar os subitens</button>
+    </div>`;
+  } else {
+    const locais = estruturaSecao(INSP, sec);
+    locais.forEach((l) => {
+      html += `<div class="local-head ${l.multi ? 'multi' : ''}">
+        ${l.multi ? `<div class="local-titulo">${esc(sec.titulo)}</div>` : ''}
+        <div class="local-campos">
+          <input type="text" data-localnome="${l.prefixo}" value="${esc(l.nome)}" placeholder="Identificação do local (opcional) – ex.: Sede, Retiro" aria-label="Identificação do local">
+          ${l.multi ? `<button class="b-rem" data-remlocal="${l.sid}">Remover</button>` : ''}
+        </div>
+      </div>`;
+      sec.grupos.forEach((g, gIdx) => {
+        l.blocos.filter((b) => b.gIdx === gIdx).forEach((b) => {
+          if (b.rotulo) {
+            html += `<div class="grupo-rotulo">${esc(b.rotulo)}
+              ${b.repetivel ? `<input type="text" data-instnome="${b.instKey}" value="${esc(b.nomeInst)}" placeholder="Identificação (opcional)" aria-label="Identificação de ${esc(b.rotulo)}">
+                <button class="b-rem" data-remgrp="${b.grpKey}|${b.gid}">Remover</button>` : ''}
+            </div>`;
+          }
+          html += b.itens.map(htmlItem).join('');
+        });
+        if (g.repetivel) html += `<button class="b-add" data-addgrp="${l.prefixo}:${gIdx}">＋ Adicionar ${esc(g.rotulo)}</button>`;
+      });
     });
-    if (g.repetivel) html += `<button class="b-add" data-addinst="${sec.id}:${gIdx}">＋ Adicionar ${esc(g.rotulo)}</button>`;
-  });
+    html += `<button class="b-add b-add-local" data-addlocal>＋ Adicionar outro local: ${esc(sec.titulo)}</button>`;
+  }
 
   const c = contar(INSP, sec);
+  const nomes = nomesResponsaveis();
   app.innerHTML = `
   <div class="wrap">
     <div class="topbar">
       <button class="btn-voltar" data-nav="#/" aria-label="Voltar">‹</button>
-      <h1>${sec.id}. ${esc(sec.titulo)}<span class="sub" id="sec-cont">${c.resp}/${c.total} respondidos · ${c.NC} não conforme${c.NC === 1 ? '' : 's'}</span></h1>
+      <h1>${sec.id}. ${esc(sec.titulo)}<span class="sub" id="sec-cont">${na ? 'Não se aplica' : `${c.resp}/${c.total} respondidos · ${c.NC} não conforme${c.NC === 1 ? '' : 's'}`}</span></h1>
     </div>
     ${sec.nota ? `<div class="nota">ℹ️ ${esc(sec.nota)}</div>` : ''}
-    ${html || '<div class="card muted">Nenhum item. Use o botão para adicionar.</div>'}
+    ${html}
+    <datalist id="dl-quem">${nomes.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
   </div>
   <div class="rodape"><div class="in">
     ${ant ? `<button class="btn btn-ghost" data-nav="#/s/${ant.id}">‹ ${ant.id}</button>` : ''}
@@ -267,19 +401,31 @@ async function telaSecao(id) {
     const it = itensDaSecao(INSP, sec).find((x) => x.key === key);
     if (el && it) el.outerHTML = htmlItem(it);
   };
+  const redesenhar = () => { const y = window.scrollY; telaSecao(id).then(() => window.scrollTo(0, y)); };
+
+  /** Apaga respostas, nomes, blocos e fotos cujo identificador começa com o prefixo. */
+  async function apagarPrefixo(pref) {
+    Object.keys(INSP.resp).forEach((k) => { if (k.startsWith(pref + ':')) delete INSP.resp[k]; });
+    Object.keys(INSP.instNomes).forEach((k) => { if (k.startsWith(pref + ':') || k === 'S:' + pref) delete INSP.instNomes[k]; });
+    Object.keys(INSP.grpInst).forEach((k) => { if (k.startsWith(pref + ':')) delete INSP.grpInst[k]; });
+    const fotos = (await DB.fotosDa(INSP.id)).filter((f) => f.key.startsWith(pref + ':'));
+    for (const f of fotos) await DB.del('fotos', f.id);
+  }
+  const temRespostas = (pref) => Object.keys(INSP.resp).some((k) => k.startsWith(pref + ':') && INSP.resp[k]?.r);
 
   app.onclick = async (e) => {
     const nav = e.target.closest('[data-nav]'); if (nav) return ir(nav.dataset.nav);
+    if (e.target.closest('[data-desfazna]')) { delete INSP.secNA[id]; marcarEditada(); await salvarJa(); return telaSecao(id); }
     const itemEl = e.target.closest('.item');
     const btnR = e.target.closest('[data-r]');
     if (btnR && itemEl) {
       const key = itemEl.dataset.key, r = btnR.dataset.r;
       const atual = INSP.resp[key] || {};
       if (atual.r === r) { // tocar de novo desmarca
-        if (r === 'NC' && (atual.obs || (FOTOS_CACHE[key] || []).length) && !confirm('Desmarcar "Não conforme"? A observação será mantida, mas não aparecerá no relatório.')) return;
+        if (r === 'NC' && (atual.obs || atual.quem || (FOTOS_CACHE[key] || []).length) && !confirm('Desmarcar "Não conforme"? A observação será mantida, mas não aparecerá no relatório.')) return;
         INSP.resp[key] = { ...atual, r: null };
       } else INSP.resp[key] = { ...atual, r };
-      if (INSP.status === 'finalizada') INSP.status = 'andamento';
+      marcarEditada();
       refazItem(key); atualizarCont(); await salvarJa();
       if (r === 'NC' && INSP.resp[key].r === 'NC') setTimeout(() => $(`.item[data-key="${CSS.escape(key)}"] textarea`)?.focus({ preventScroll: true }), 50);
       return;
@@ -292,28 +438,50 @@ async function telaSecao(id) {
       await DB.del('fotos', df.dataset.delfoto);
       await carregarFotos(); refazItem(itemEl.dataset.key); return;
     }
-    const add = e.target.closest('[data-addinst]');
-    if (add) {
-      const k = add.dataset.addinst; INSP.inst[k] = (INSP.inst[k] ?? 1) + 1; await salvarJa(); return telaSecao(id);
+    // locais (item inteiro repetido)
+    if (e.target.closest('[data-addlocal]')) {
+      INSP.secInst[id] = [...idsLocais(INSP, sec), idCurto()];
+      marcarEditada(); await salvarJa();
+      await telaSecao(id);
+      const campos = $$('[data-localnome]'); const ult = campos[campos.length - 1];
+      ult?.scrollIntoView({ block: 'center' }); ult?.focus({ preventScroll: true });
+      return toast('Novo local adicionado – dê um nome a ele');
     }
-    const rem = e.target.closest('[data-reminst]');
-    if (rem) {
-      const k = rem.dataset.reminst, n = INSP.inst[k] ?? 1, ultimo = `${k}:${n - 1}`;
-      const temDados = Object.keys(INSP.resp).some((rk) => rk.startsWith(ultimo + ':') && INSP.resp[rk]?.r);
-      if (temDados && !confirm('Remover este bloco e as respostas dele?')) return;
-      Object.keys(INSP.resp).forEach((rk) => { if (rk.startsWith(ultimo + ':')) delete INSP.resp[rk]; });
-      (await DB.fotosDa(INSP.id)).filter((f) => f.key.startsWith(ultimo + ':')).forEach((f) => DB.del('fotos', f.id));
-      INSP.inst[k] = n - 1; await salvarJa(); return telaSecao(id);
+    const rl = e.target.closest('[data-remlocal]');
+    if (rl) {
+      const sid = rl.dataset.remlocal, pref = prefixoLocal(id, sid);
+      const nome = INSP.instNomes['S:' + pref];
+      if (!confirm(`Remover o local${nome ? ' "' + nome + '"' : ''} e todas as respostas e fotos dele?`)) return;
+      await apagarPrefixo(pref);
+      INSP.secInst[id] = idsLocais(INSP, sec).filter((x) => x !== sid);
+      marcarEditada(); await salvarJa(); return redesenhar();
+    }
+    // blocos repetíveis (ex.: poços)
+    const ag = e.target.closest('[data-addgrp]');
+    if (ag) {
+      const k = ag.dataset.addgrp;
+      INSP.grpInst[k] = [...(INSP.grpInst[k] ?? ['0']), idCurto()];
+      marcarEditada(); await salvarJa(); return redesenhar();
+    }
+    const rg = e.target.closest('[data-remgrp]');
+    if (rg) {
+      const [k, gid] = rg.dataset.remgrp.split('|'), pref = `${k}:${gid}`;
+      if (temRespostas(pref) && !confirm('Remover este bloco e as respostas dele?')) return;
+      await apagarPrefixo(pref); delete INSP.instNomes[pref];
+      INSP.grpInst[k] = (INSP.grpInst[k] ?? ['0']).filter((x) => x !== gid);
+      marcarEditada(); await salvarJa(); return redesenhar();
     }
   };
   app.oninput = (e) => {
-    const itemEl = e.target.closest('.item');
-    if (itemEl && e.target.dataset.campo) {
+    const t = e.target;
+    const itemEl = t.closest('.item');
+    if (itemEl && t.dataset.campo) {
       const key = itemEl.dataset.key;
-      INSP.resp[key] = { ...(INSP.resp[key] || {}), [e.target.dataset.campo]: e.target.value };
+      INSP.resp[key] = { ...(INSP.resp[key] || {}), [t.dataset.campo]: t.value };
       salvarDepois();
     }
-    if (e.target.dataset.instnome) { INSP.instNomes[e.target.dataset.instnome] = e.target.value; salvarDepois(); }
+    if (t.dataset.instnome) { INSP.instNomes[t.dataset.instnome] = t.value; salvarDepois(); }
+    if (t.dataset.localnome) { INSP.instNomes['S:' + t.dataset.localnome] = t.value; salvarDepois(); }
   };
   app.onchange = app.oninput;
 }
@@ -331,73 +499,130 @@ function obterPosicao() {
   });
 }
 
-function capturarFoto(key, camera, sec, refazItem) {
-  const posP = obterPosicao(); // em paralelo enquanto a câmera abre
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = 'image/*'; inp.className = 'hidden-input';
-  if (camera) inp.setAttribute('capture', 'environment'); else inp.multiple = true;
-  document.body.appendChild(inp);
-  inp.onchange = async () => {
-    const arquivos = [...inp.files]; inp.remove();
-    if (!arquivos.length) return;
-    overlay('Processando foto…');
-    try {
-      const pos = await Promise.race([posP, new Promise((r) => setTimeout(() => r(ultimaPosicao), 3000))]);
-      const it = itensDaSecao(INSP, sec).find((x) => x.key === key);
-      for (const f of arquivos) {
-        const ts = camera ? Date.now() : (f.lastModified || Date.now());
-        const foto = await processarImagem(f, { ts, pos, ref: it ? `Item ${it.num}` : '' });
-        await DB.put('fotos', { id: uid(), inspId: INSP.id, key, ts, gps: pos, ...foto });
-      }
-      await carregarFotos(); refazItem(key); salvarJa();
-      toast(arquivos.length > 1 ? `${arquivos.length} fotos adicionadas` : 'Foto adicionada');
-    } catch (err) {
-      console.error(err); toast('Não foi possível processar a imagem: ' + err.message, 5000);
-    } finally { overlay(false); }
-  };
-  inp.click();
+function escolherArquivo({ camera = false, multiplo = false } = {}) {
+  return new Promise((resolve) => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*'; inp.className = 'hidden-input';
+    if (camera) inp.setAttribute('capture', 'environment');
+    if (multiplo) inp.multiple = true;
+    document.body.appendChild(inp);
+    inp.onchange = () => { const a = [...inp.files]; inp.remove(); resolve(a); };
+    inp.click();
+  });
 }
 
-/** Redimensiona (máx. 1280 px), comprime (JPEG 70%) e grava data/hora/GPS na foto. */
-function processarImagem(file, { ts, pos, ref }) {
+async function capturarFoto(key, camera, sec, refazItem) {
+  const posP = obterPosicao(); // em paralelo enquanto a câmera abre
+  const arquivos = await escolherArquivo({ camera, multiplo: !camera });
+  if (!arquivos.length) return;
+  overlay('Processando foto…');
+  try {
+    const pos = await Promise.race([posP, new Promise((r) => setTimeout(() => r(ultimaPosicao), 3000))]);
+    const it = itensDaSecao(INSP, sec).find((x) => x.key === key);
+    for (const f of arquivos) {
+      const ts = camera ? Date.now() : (f.lastModified || Date.now());
+      const foto = await processarImagem(f, { ts, pos, ref: it ? `Item ${it.num}` : '' });
+      await DB.put('fotos', { id: uid(), inspId: INSP.id, key, ts, gps: pos, ...foto });
+    }
+    marcarEditada();
+    await carregarFotos(); refazItem(key); salvarJa();
+    toast(arquivos.length > 1 ? `${arquivos.length} fotos adicionadas` : 'Foto adicionada');
+  } catch (err) {
+    console.error(err); toast('Não foi possível processar a imagem: ' + err.message, 5000);
+  } finally { overlay(false); }
+}
+
+function carregarImagem(file) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      const MAX = 1280;
-      let w = img.naturalWidth, h = img.naturalHeight;
-      const k = Math.min(1, MAX / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
-      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-      const ctx = cv.getContext('2d');
-      ctx.drawImage(img, 0, 0, w, h);
-      URL.revokeObjectURL(url);
-      // carimbo
-      const fs = Math.max(16, Math.round(Math.max(w, h) / 40));
-      const linhas = [dataHoraBR(ts) + (ref ? '  ·  ' + ref : '')];
-      if (pos) linhas.push(`GPS ${pos.lat.toFixed(6)}, ${pos.lon.toFixed(6)}`);
-      const bh = linhas.length * fs * 1.35 + fs * 0.6;
-      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, h - bh, w, bh);
-      ctx.fillStyle = '#fff'; ctx.font = `600 ${fs}px sans-serif`; ctx.textBaseline = 'top';
-      linhas.forEach((l, i) => ctx.fillText(l, fs * 0.6, h - bh + fs * 0.35 + i * fs * 1.35));
-      resolve({ data: cv.toDataURL('image/jpeg', 0.7), w, h });
-    };
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('formato de imagem não suportado')); };
     img.src = url;
   });
 }
 
+/** Redimensiona (máx. 1280 px), comprime (JPEG 70%) e grava data/hora/GPS na foto. */
+async function processarImagem(file, { ts, pos, ref }) {
+  const img = await carregarImagem(file);
+  const MAX = 1280;
+  let w = img.naturalWidth, h = img.naturalHeight;
+  const k = Math.min(1, MAX / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+  const fs = Math.max(16, Math.round(Math.max(w, h) / 40));
+  const linhas = [dataHoraBR(ts) + (ref ? '  ·  ' + ref : '')];
+  if (pos) linhas.push(`GPS ${pos.lat.toFixed(6)}, ${pos.lon.toFixed(6)}`);
+  const bh = linhas.length * fs * 1.35 + fs * 0.6;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, h - bh, w, bh);
+  ctx.fillStyle = '#fff'; ctx.font = `600 ${fs}px sans-serif`; ctx.textBaseline = 'top';
+  linhas.forEach((l, i) => ctx.fillText(l, fs * 0.6, h - bh + fs * 0.35 + i * fs * 1.35));
+  return { data: cv.toDataURL('image/jpeg', 0.7), w, h };
+}
+
+/** Logo enviada: até 800 px, PNG (mantém fundo transparente) ou JPEG se ficar grande. */
+async function processarLogo(file) {
+  const img = await carregarImagem(file);
+  const k = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+  let data = cv.toDataURL('image/png'), fmt = 'PNG';
+  if (data.length > 1.4e6) {
+    const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
+    const x = c2.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(cv, 0, 0);
+    data = c2.toDataURL('image/jpeg', 0.88); fmt = 'JPEG';
+  }
+  return { id: 'l-' + uid(), nome: (file.name || 'Logo').replace(/\.[^.]+$/, '').slice(0, 40), data, w, h, fmt, criadoEm: Date.now() };
+}
+
+/* ---------- logos: leitura ---------- */
+const slotsAtivos = (insp) => (insp.logosModo === 'personalizado' ? insp.logos : LOGOS_INICIAIS);
+async function infoLogo(id) {
+  if (!id) return null;
+  if (LOGOS_PADRAO[id]) return LOGOS_PADRAO[id];
+  return (await DB.get('logos', id)) || null;
+}
+/** Logos prontas para o PDF: { esq, dir, cliente } com data URL, proporção e formato. */
+async function logosParaPDF(insp) {
+  const s = slotsAtivos(insp), out = {};
+  for (const slot of ['esq', 'dir', 'cliente']) {
+    const L = await infoLogo(s[slot]);
+    out[slot] = L ? { data: L.data || (await urlParaDataURL(L.src)), w: L.w, h: L.h, fmt: L.fmt, alias: 'logo-' + L.id } : null;
+  }
+  return out;
+}
+
 /* =========================================================
- * FINALIZAR – dados da empresa, data e assinaturas
+ * FINALIZAR – dados da empresa, logos, destino e assinaturas
  * ========================================================= */
-function telaFinalizar() {
+async function telaFinalizar() {
   const d = INSP.dados, tot = contarTudo(INSP), pend = tot.total - tot.resp;
-  const ncSemObs = CHECKLIST.flatMap((s) => itensDaSecao(INSP, s)).filter((it) => INSP.resp[it.key]?.r === 'NC' && !(INSP.resp[it.key].obs || '').trim()).length;
+  const ncSemObs = listarNCs(INSP, []).filter((n) => !(n.r.obs || '').trim()).length;
+  const pers = INSP.logosModo === 'personalizado';
+  const slots = slotsAtivos(INSP);
+  const infos = {};
+  for (const k of ['esq', 'dir', 'cliente']) infos[k] = await infoLogo(slots[k]);
+  const temTeams = teamsConfigurado();
+  if (!INSP.destino) INSP.destino = temTeams && CONFIG.teams.auto ? 'teams' : 'local';
+  const destino = temTeams ? INSP.destino : 'local';
+
+  const slotHtml = (k) => {
+    const L = infos[k];
+    return `<div class="logo-slot">
+      <div class="logo-prev">${L ? `<img src="${esc(L.data || L.src)}" alt="${esc(L.nome)}">` : '<span>Nenhuma</span>'}</div>
+      <div class="logo-info"><b>${ROTULO_SLOT[k]}</b><small>${L ? esc(L.nome) : k === 'cliente' ? 'Opcional' : 'Sem logo'}</small></div>
+      <button class="mini" data-trocarlogo="${k}">${L ? 'Trocar' : 'Escolher'}</button>
+    </div>`;
+  };
 
   app.innerHTML = `
   <div class="wrap">
     <div class="topbar">
       <button class="btn-voltar" data-nav="#/" aria-label="Voltar">‹</button>
-      <h1>Finalizar inspeção<span class="sub">Dados do relatório e do termo de ciência</span></h1>
+      <h1>Finalizar inspeção<span class="sub">Dados, logos, destino e termo de ciência</span></h1>
     </div>
 
     ${pend ? `<div class="alerta" style="margin-bottom:12px">⚠️ ${pend} ${pend === 1 ? 'item ainda não foi respondido e aparecerá' : 'itens ainda não foram respondidos e aparecerão'} como <b>"Não avaliado"</b> no relatório.</div>` : ''}
@@ -412,6 +637,29 @@ function telaFinalizar() {
         <div><label class="lbl" for="f-cidade">Local de emissão</label><input type="text" id="f-cidade" data-d="cidade" value="${esc(d.cidade)}"></div>
       </div>
       <div><label class="lbl" for="f-obs">Observações gerais (opcional)</label><textarea id="f-obs" data-d="obsGerais" placeholder="Considerações gerais sobre a propriedade…">${esc(d.obsGerais)}</textarea></div>
+    </div>
+
+    <div class="card form-grid" id="card-logos">
+      <h3>Logos do relatório</h3>
+      <div class="segmento" role="radiogroup" aria-label="Logos do relatório">
+        <button role="radio" aria-checked="${!pers}" class="${!pers ? 'on' : ''}" data-logomodo="padrao">Padrão</button>
+        <button role="radio" aria-checked="${pers}" class="${pers ? 'on' : ''}" data-logomodo="personalizado">Personalizar</button>
+      </div>
+      ${pers
+        ? `<div class="logo-slots">${slotHtml('esq')}${slotHtml('dir')}${slotHtml('cliente')}</div>
+           <label class="check"><input type="checkbox" id="logo-padrao-futuro"> Usar estas logos nas próximas inspeções</label>`
+        : `<div class="logo-slots">${slotHtml('esq').replace(/<button[^]*?<\/button>/, '')}${slotHtml('dir').replace(/<button[^]*?<\/button>/, '')}</div>
+           <div class="muted">As logos ficam no topo de todas as páginas, nas mesmas posições. Em “Personalizar” você troca qualquer uma delas ou inclui a logo do cliente na capa.</div>`}
+    </div>
+
+    <div class="card form-grid">
+      <h3>Destino do relatório</h3>
+      ${temTeams
+        ? `<label class="opcao ${destino === 'teams' ? 'on' : ''}"><input type="radio" name="destino" value="teams" ${destino === 'teams' ? 'checked' : ''}>
+             <span><b>Salvar no celular e enviar para o Teams</b><small>PDF e fotos vão para a pasta do canal ${esc(CONFIG.teams.channelName || '')}</small></span></label>
+           <label class="opcao ${destino === 'local' ? 'on' : ''}"><input type="radio" name="destino" value="local" ${destino === 'local' ? 'checked' : ''}>
+             <span><b>Apenas salvar no celular</b><small>Baixe ou compartilhe o PDF. Dá para enviar ao Teams depois, se precisar.</small></span></label>`
+        : '<div class="muted">O envio ao Teams não está configurado. O relatório será salvo apenas no celular (configure em ⚙️ Configurações).</div>'}
     </div>
 
     <div class="card form-grid">
@@ -430,11 +678,28 @@ function telaFinalizar() {
   </div></div>`;
 
   ['resp', 'prof'].forEach((q) => iniciarAssin(q));
+  const redesenhar = () => { const y = window.scrollY; telaFinalizar().then(() => window.scrollTo(0, y)); };
 
-  app.oninput = (e) => { const k = e.target.dataset.d; if (k) { INSP.dados[k] = e.target.value; salvarDepois(); } };
-  app.onchange = app.oninput;
+  app.oninput = (e) => {
+    const k = e.target.dataset.d; if (k) { INSP.dados[k] = e.target.value; salvarDepois(); }
+  };
+  app.onchange = (e) => {
+    app.oninput(e);
+    if (e.target.name === 'destino') {
+      INSP.destino = e.target.value; salvarDepois();
+      $$('.opcao').forEach((o) => o.classList.toggle('on', o.querySelector('input').checked));
+    }
+    if (e.target.id === 'logo-padrao-futuro') {
+      CONFIG.logos = e.target.checked ? { modo: INSP.logosModo, slots: { ...INSP.logos } } : null;
+      salvarConfig(CONFIG); toast(e.target.checked ? 'Logos salvas como padrão' : 'Padrão restaurado para as próximas');
+    }
+  };
   app.onclick = async (e) => {
     const nav = e.target.closest('[data-nav]'); if (nav) return ir(nav.dataset.nav);
+    const lm = e.target.closest('[data-logomodo]');
+    if (lm) { INSP.logosModo = lm.dataset.logomodo; await salvarJa(); return redesenhar(); }
+    const tl = e.target.closest('[data-trocarlogo]');
+    if (tl) return escolherLogo(tl.dataset.trocarlogo, redesenhar);
     if (e.target.closest('#gerar')) {
       if (!INSP.dados.empresa.trim() || !INSP.dados.fazenda.trim() || !INSP.dados.data) {
         toast('Preencha empresa, fazenda e data'); (!INSP.dados.empresa.trim() ? $('#f-empresa') : !INSP.dados.fazenda.trim() ? $('#f-fazenda') : $('#f-data')).focus(); return;
@@ -442,6 +707,48 @@ function telaFinalizar() {
       await gerarRelatorio();
     }
   };
+  const chk = $('#logo-padrao-futuro');
+  if (chk && CONFIG.logos && CONFIG.logos.modo === 'personalizado' && JSON.stringify(CONFIG.logos.slots) === JSON.stringify(INSP.logos)) chk.checked = true;
+}
+
+async function escolherLogo(slot, depois) {
+  const salvas = (await DB.all('logos')).sort((a, b) => b.criadoEm - a.criadoEm);
+  const atual = INSP.logos[slot];
+  const opcoes = [...Object.values(LOGOS_PADRAO), ...salvas];
+  const bg = abrirSheet(`Logo – ${ROTULO_SLOT[slot]}`, `
+    <div class="logo-grid">
+      ${opcoes.map((o) => `<div class="logo-op ${atual === o.id ? 'on' : ''}">
+        <button data-logo="${o.id}"><img src="${esc(o.data || o.src)}" alt=""><span>${esc(o.nome)}</span></button>
+        ${o.src ? '' : `<button class="logo-del" data-dellogo="${o.id}" aria-label="Excluir ${esc(o.nome)}">×</button>`}
+      </div>`).join('')}
+    </div>
+    <div class="col">
+      <button class="btn btn-azul" data-uplogo>📁 Enviar imagem do celular</button>
+      <button class="btn btn-ghost" data-logo="">${slot === 'cliente' ? 'Sem logo do cliente' : 'Nenhuma logo nesta posição'}</button>
+    </div>
+    <p class="muted">Use PNG com fundo transparente ou JPG com fundo branco. As imagens enviadas ficam salvas no celular para as próximas inspeções.</p>`);
+
+  const definir = async (id) => {
+    INSP.logos[slot] = id; marcarEditada(); await salvarJa(); fecharSheet(); depois();
+  };
+  bg.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-dellogo]');
+    if (del) {
+      if (!confirm('Excluir esta logo do celular?')) return;
+      await DB.del('logos', del.dataset.dellogo);
+      Object.keys(INSP.logos).forEach((k) => { if (INSP.logos[k] === del.dataset.dellogo) INSP.logos[k] = ''; });
+      await salvarJa(); fecharSheet(); depois(); return;
+    }
+    const b = e.target.closest('[data-logo]');
+    if (b) return definir(b.dataset.logo);
+    if (e.target.closest('[data-uplogo]')) {
+      const [f] = await escolherArquivo();
+      if (!f) return;
+      overlay('Preparando logo…');
+      try { const L = await processarLogo(f); await DB.put('logos', L); overlay(false); await definir(L.id); toast('Logo adicionada'); }
+      catch (err) { overlay(false); toast('Não foi possível usar a imagem: ' + err.message, 5000); }
+    }
+  });
 }
 
 function htmlAssin(q) {
@@ -467,9 +774,9 @@ function iniciarAssin(q) {
   $('.limpar', box).onclick = () => { ctx.clearRect(0, 0, cv.width, cv.height); INSP.assinaturas[q] = null; dica.textContent = 'Assine aqui com o dedo'; salvarDepois(); };
 }
 
+const limparNomeArq = (s) => semAcento(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
 function nomeArquivo(insp) {
-  const limpa = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_');
-  return `Relatorio_Inspecao_${limpa(insp.dados.fazenda) || 'Fazenda'}_${insp.dados.data}.pdf`;
+  return `Relatorio_Inspecao_${limparNomeArq(insp.dados.fazenda) || 'Fazenda'}_${insp.dados.data}.pdf`;
 }
 
 async function gerarRelatorio() {
@@ -477,13 +784,14 @@ async function gerarRelatorio() {
   try {
     await salvarJa();
     const fotos = await DB.fotosDa(INSP.id);
-    const blob = await gerarPDF(INSP, fotos, CONFIG.emissor);
+    const logos = await logosParaPDF(INSP);
+    const blob = await gerarPDF(INSP, fotos, CONFIG.emissor, logos);
     INSP.status = 'finalizada'; INSP.teams = null; INSP.emissor = { ...CONFIG.emissor };
     await DB.put('pdfs', { inspId: INSP.id, blob, nome: nomeArquivo(INSP), geradoEm: Date.now() });
     await salvarJa();
     overlay(false);
     ir('#/relatorio');
-    if (CONFIG.teams.auto && Teams.pronto()) enviarTeams();
+    if (INSP.destino === 'teams' && teamsConfigurado()) enviarTeams();
   } catch (err) {
     console.error(err); overlay(false); toast('Erro ao gerar PDF: ' + err.message, 6000);
   }
@@ -500,7 +808,14 @@ async function telaRelatorio() {
   const url = URL.createObjectURL(pdf.blob);
   const mb = (pdf.blob.size / 1048576).toFixed(1);
   const t = INSP.teams;
-  const teamsCfg = CONFIG.teams.clientId && CONFIG.teams.tenantId && CONFIG.teams.channelId;
+  const temTeams = teamsConfigurado();
+  const soLocal = INSP.destino !== 'teams' || !temTeams;
+
+  const statusTeams = t?.webUrl
+    ? `<div class="sucesso">✅ Enviado ao canal em ${dataHoraBR(t.em)}${t.fotos ? ` (PDF + ${t.fotos} foto${t.fotos > 1 ? 's' : ''})` : ''}. <a href="${esc(t.webUrl)}" target="_blank" rel="noopener">Abrir pasta no SharePoint</a></div>`
+    : !temTeams ? '<div class="alerta">Envio ao Teams não configurado. Configure em ⚙️ Configurações → Microsoft Teams.</div>'
+    : soLocal ? '<div class="muted">Você escolheu salvar apenas no celular. Se precisar, envie agora.</div>'
+    : '<div class="muted">Ainda não enviado.</div>';
 
   app.innerHTML = `
   <div class="wrap">
@@ -513,17 +828,15 @@ async function telaRelatorio() {
     <div class="card col">
       <h3>Salvar ou imprimir no celular</h3>
       ${podeCompartilhar ? `<button class="btn btn-azul" id="compartilhar">📤 Compartilhar / Salvar / Imprimir</button>
-        <div class="muted">Abre o menu do celular: salvar em Arquivos, imprimir, enviar por WhatsApp, e-mail, Teams…</div>` : ''}
-      <a class="btn btn-sec" href="${url}" download="${esc(pdf.nome)}">⬇️ Baixar PDF</a>
+        <div class="muted">Abre o menu do celular: salvar em Arquivos, imprimir, enviar por WhatsApp, e-mail…</div>` : ''}
+      <a class="btn ${podeCompartilhar ? 'btn-sec' : 'btn-azul'}" href="${url}" download="${esc(pdf.nome)}">⬇️ Baixar PDF</a>
       <a class="btn btn-ghost" href="${url}" target="_blank" rel="noopener">👁️ Abrir PDF</a>
     </div>
 
     <div class="card col">
       <h3>Microsoft Teams</h3>
-      <div id="teams-status">${t?.webUrl
-        ? `<div class="sucesso">✅ Enviado ao canal em ${dataHoraBR(t.em)}. <a href="${esc(t.webUrl)}" target="_blank" rel="noopener">Abrir no SharePoint</a></div>`
-        : teamsCfg ? '<div class="muted">Ainda não enviado.</div>' : '<div class="alerta">Envio automático não configurado. Configure em ⚙️ Configurações → Microsoft Teams.</div>'}</div>
-      ${teamsCfg ? `<button class="btn btn-pri" id="enviar-teams">${t?.webUrl ? '🔁 Enviar novamente' : '☁️ Enviar para o Teams'}</button>` : `<button class="btn btn-ghost" data-nav="#/config">⚙️ Configurar Teams</button>`}
+      <div id="teams-status">${statusTeams}</div>
+      ${temTeams ? `<button class="btn ${soLocal && !t ? 'btn-ghost' : 'btn-pri'}" id="enviar-teams">${t?.webUrl ? '🔁 Enviar novamente' : '☁️ Enviar para o Teams'}</button>` : `<button class="btn btn-ghost" data-nav="#/config">⚙️ Configurar Teams</button>`}
     </div>
 
     <div class="card col">
@@ -543,6 +856,9 @@ async function telaRelatorio() {
   };
 }
 
+/** Nome do arquivo de cada foto no Teams, igual à legenda do PDF: "NC-01-a - Item 1.3.jpg" */
+const nomeFotoTeams = (n, f) => `${n.cod}-${f.letra} - Item ${n.it.num}.jpg`;
+
 async function enviarTeams() {
   const st = () => $('#teams-status');
   const setSt = (h) => { if (st()) st().innerHTML = h; };
@@ -554,13 +870,19 @@ async function enviarTeams() {
       return Teams.entrar();
     }
     const pdf = await DB.get('pdfs', INSP.id);
+    const ncs = listarNCs(INSP, await DB.fotosDa(INSP.id));
+    const fotos = ncs.flatMap((n) => n.fotos.map((f) => ({ nome: nomeFotoTeams(n, f), data: f.data })));
     setSt('<div class="muted">⏳ Enviando para o Teams…</div>');
     toast('Enviando para o Teams…');
-    const item = await Teams.enviar(pdf.blob, pdf.nome, CONFIG.teams, INSP.dados.fazenda, (p) => setSt(`<div class="muted">⏳ Enviando… ${p}%</div>`));
-    INSP.teams = { em: Date.now(), webUrl: item.webUrl };
+    const res = await Teams.enviarInspecao({
+      pdfBlob: pdf.blob, pdfNome: pdf.nome, fotos, cfg: CONFIG.teams,
+      fazenda: INSP.dados.fazenda, data: INSP.dados.data,
+      progresso: (p) => setSt(`<div class="muted">⏳ Enviando… ${p}%</div>`),
+    });
+    INSP.teams = { em: Date.now(), webUrl: res.pastaUrl || res.pdfUrl, fotos: fotos.length };
     await salvarJa();
     localStorage.removeItem('teamsPendente');
-    setSt(`<div class="sucesso">✅ Enviado ao canal em ${dataHoraBR(INSP.teams.em)}. <a href="${esc(item.webUrl)}" target="_blank" rel="noopener">Abrir no SharePoint</a></div>`);
+    if (location.hash.startsWith('#/relatorio')) telaRelatorio();
     toast('Relatório enviado ao Teams ✅');
   } catch (err) {
     if (err.redirecionando) return; // vai para o login Microsoft e volta
@@ -574,7 +896,7 @@ async function enviarTeams() {
  * HISTÓRICO
  * ========================================================= */
 async function telaHistorico() {
-  const lista = (await DB.all('inspecoes')).sort((a, b) => b.atualizadoEm - a.atualizadoEm);
+  const lista = (await DB.all('inspecoes')).map(normalizar).sort((a, b) => b.atualizadoEm - a.atualizadoEm);
   app.innerHTML = `
   <div class="wrap">
     <div class="topbar">
@@ -599,7 +921,7 @@ async function telaHistorico() {
   app.onclick = async (e) => {
     const nav = e.target.closest('[data-nav]'); if (nav) return ir(nav.dataset.nav);
     const ab = e.target.closest('[data-abrir]');
-    if (ab) { await salvarJa(); INSP = await DB.get('inspecoes', ab.dataset.abrir); localStorage.setItem('inspAtual', INSP.id); INSP.instNomes = INSP.instNomes || {}; INSP.inst = INSP.inst || {}; return ir('#/'); }
+    if (ab) { await salvarJa(); INSP = normalizar(await DB.get('inspecoes', ab.dataset.abrir)); localStorage.setItem('inspAtual', INSP.id); return ir('#/'); }
     const ap = e.target.closest('[data-apagar]');
     if (ap) {
       if (!confirm('Excluir esta inspeção, suas fotos e o PDF? Esta ação não pode ser desfeita.')) return;
@@ -617,6 +939,7 @@ async function telaConfig() {
   const em = CONFIG.emissor, tm = CONFIG.teams;
   const conta = Teams.pronto() ? Teams.conta() : null;
   const url = location.origin + location.pathname;
+  const exemplo = `${tm.subpasta || 'Relatórios de Inspeção'} › Fazenda Boa Vista › 2026-11-28`;
   app.innerHTML = `
   <div class="wrap">
     <div class="topbar">
@@ -631,7 +954,7 @@ async function telaConfig() {
     </div>
 
     <div class="card form-grid">
-      <h3>Microsoft Teams (envio automático)</h3>
+      <h3>Microsoft Teams</h3>
       <div class="muted">Preencha com os dados do aplicativo cadastrado no Microsoft Entra ID (veja o guia LEIA-ME). Endereço de redirecionamento a cadastrar:<br><code style="word-break:break-all">${esc(url)}</code></div>
       <div><label class="lbl" for="t-client">ID do aplicativo (cliente)</label><input type="text" id="t-client" data-tm="clientId" value="${esc(tm.clientId)}" placeholder="00000000-0000-0000-0000-000000000000" autocapitalize="off" spellcheck="false"></div>
       <div><label class="lbl" for="t-tenant">ID do diretório (locatário)</label><input type="text" id="t-tenant" data-tm="tenantId" value="${esc(tm.tenantId)}" placeholder="00000000-0000-0000-0000-000000000000" autocapitalize="off" spellcheck="false"></div>
@@ -639,13 +962,18 @@ async function telaConfig() {
         ? `<div class="sucesso">Conectado como <b>${esc(conta.username)}</b></div>
            <div><label class="lbl" for="t-team">Equipe</label><select id="t-team"><option value="">Carregando…</option></select></div>
            <div><label class="lbl" for="t-canal">Canal</label><select id="t-canal"><option value="">Escolha a equipe primeiro</option></select></div>
-           <div><label class="lbl" for="t-sub">Pasta dentro do canal</label><input type="text" id="t-sub" data-tm="subpasta" value="${esc(tm.subpasta)}" placeholder="ex.: Relatórios de Inspeção"></div>
-           <label><input type="checkbox" data-tmck="porFazenda" ${tm.porFazenda ? 'checked' : ''}> Criar uma subpasta para cada fazenda</label>
-           <label><input type="checkbox" data-tmck="auto" ${tm.auto ? 'checked' : ''}> Enviar automaticamente ao gerar o PDF</label>
+           <div><label class="lbl" for="t-sub">Pasta principal dentro do canal</label><input type="text" id="t-sub" data-tm="subpasta" value="${esc(tm.subpasta)}" placeholder="ex.: Relatórios de Inspeção"></div>
+           <div class="estrutura">
+             <b>Como os arquivos ficam organizados</b>
+             <code>${esc(exemplo)}</code>
+             <span>📄 Relatorio_Inspecao_Fazenda_Boa_Vista_2026-11-28.pdf</span>
+             <span>📁 Fotos › NC-01-a - Item 1.3.jpg, NC-01-b - Item 1.3.jpg…</span>
+           </div>
+           <label class="check"><input type="checkbox" data-tmck="auto" ${tm.auto ? 'checked' : ''}> Ao finalizar, deixar “Enviar para o Teams” já selecionado</label>
            <button class="btn btn-ghost" id="t-sair">Desconectar conta</button>`
         : `<button class="btn btn-azul" id="t-entrar">🔑 Entrar com conta Microsoft</button>`}
     </div>
-    <div class="muted" style="text-align:center">Versão 1.0 · dados salvos neste aparelho</div>
+    <div class="muted" style="text-align:center">Versão 2.0 · dados salvos neste aparelho</div>
   </div>`;
 
   app.onchange = app.oninput = (e) => {

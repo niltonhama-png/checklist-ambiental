@@ -17,18 +17,22 @@ async function urlParaDataURL(url) {
   return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
 }
 
-async function gerarPDF(insp, fotos, emissor) {
+async function gerarPDF(insp, fotos, emissor, logos) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
   const W = 210, H = 297, M = 15, CW = W - 2 * M;
   const TOPO = 30, BASE = H - 16;
   const d = insp.dados;
 
-  const [logoA, logoL] = await Promise.all([urlParaDataURL('img/logo-agrohama.jpg'), urlParaDataURL('img/logo-loren.jpg')]);
-  const RA = 900 / 505, RL = 800 / 416; // proporções das logos
+  logos = logos || {};
 
-  const fotosPor = {};
-  fotos.sort((a, b) => a.ts - b.ts).forEach((f) => { (fotosPor[f.key] = fotosPor[f.key] || []).push(f); });
+  /** Desenha a logo dentro de uma caixa (largura/altura máximas), alinhada à esquerda, direita ou centro. */
+  function logo(L, x, y, maxW, maxH, alinhar = 'esq') {
+    if (!L) return;
+    const k = Math.min(maxW / L.w, maxH / L.h), w = L.w * k, h = L.h * k;
+    const xx = alinhar === 'dir' ? x - w : alinhar === 'centro' ? x - w / 2 : x;
+    doc.addImage(L.data, L.fmt, xx, y + (maxH - h) / 2, w, h, L.alias, 'FAST');
+  }
 
   /* ---- helpers ---- */
   let y = TOPO;
@@ -38,12 +42,12 @@ async function gerarPDF(insp, fotos, emissor) {
   const LH = (tam) => tam * 0.3528 * 1.25; // altura de linha em mm
 
   function cabecalho() {
-    doc.addImage(logoA, 'JPEG', M, 8, 13 * RA, 13, 'logoA', 'FAST');
-    doc.addImage(logoL, 'JPEG', W - M - 13 * RL, 8, 13 * RL, 13, 'logoL', 'FAST');
+    logo(logos.esq, M, 8, 38, 13);
+    logo(logos.dir, W - M, 8, 38, 13, 'dir');
     fonte('bold', 10); cor(COR.verdeEscuro);
     doc.text(pt('Relatório de Inspeção - Gestão Ambiental'), W / 2, 14, { align: 'center' });
     fonte('normal', 8); cor(COR.cinza);
-    doc.text(pt([d.empresa, d.fazenda].filter(Boolean).join(' - ')), W / 2, 18.5, { align: 'center', maxWidth: 110 });
+    doc.text(pt([d.empresa, d.fazenda].filter(Boolean).join(' - ')), W / 2, 18.5, { align: 'center', maxWidth: 100 });
     cor(COR.verdeClaro, 'draw'); doc.setLineWidth(0.8); doc.line(M, 24, W - M, 24);
   }
   function novaPagina() { doc.addPage(); cabecalho(); y = TOPO; }
@@ -65,19 +69,16 @@ async function gerarPDF(insp, fotos, emissor) {
     fonte('bold', 7); doc.text(pt(txt), x + w / 2, yy + 3.9, { align: 'center' });
   }
 
-  /* ---- numeração das não conformidades ---- */
-  const ncs = [];
-  CHECKLIST.forEach((s) => itensDaSecao(insp, s).forEach((it) => {
-    const r = insp.resp[it.key];
-    if (r?.r === 'NC') ncs.push({ sec: s, it, r, cod: 'NC-' + String(ncs.length + 1).padStart(2, '0'), fotos: fotosPor[it.key] || [] });
-  }));
-  const codNC = Object.fromEntries(ncs.map((n) => [n.it.key, n.cod]));
+  /* ---- numeração das não conformidades (a mesma usada nos nomes das fotos no Teams) ---- */
+  const ncs = listarNCs(insp, fotos);
+  const ncPor = Object.fromEntries(ncs.map((n) => [n.it.key, n]));
 
   /* =========================== CAPA =========================== */
   cor(COR.verdeEscuro, 'fill'); doc.rect(0, 0, W, 4, 'F');
   cor(COR.verdeClaro, 'fill'); doc.rect(0, 4, W, 1.2, 'F');
-  doc.addImage(logoA, 'JPEG', M, 12, 28 * RA, 28, 'logoA', 'FAST');
-  doc.addImage(logoL, 'JPEG', W - M - 26 * RL, 13, 26 * RL, 26, 'logoL', 'FAST');
+  logo(logos.esq, M, 12, 55, 28);
+  logo(logos.dir, W - M, 13, 55, 26, 'dir');
+  logo(logos.cliente, W / 2, 14, 40, 24, 'centro');
 
   y = 54;
   fonte('bold', 22); cor(COR.verdeEscuro); doc.text(pt('Relatório de Inspeção'), M, y);
@@ -153,37 +154,56 @@ async function gerarPDF(insp, fotos, emissor) {
   /* ======================= CHECKLIST ======================= */
   novaPagina();
   const XN = M + 2, XT = M + 13, WT = CW - 13 - 34, XS = W - M - 31, WS = 30;
+  function linhaItem(it, i) {
+    const r = insp.resp[it.key], nc = r?.r === 'NC' ? ncPor[it.key] : null;
+    fonte('normal', 9);
+    const ls = linhas(it.texto, WT);
+    const extra = nc ? 4.2 : 0;
+    const h = Math.max(7.5, ls.length * LH(9) + 3.5 + extra);
+    garantir(h);
+    if (i % 2 === 0) { cor(COR.zebra, 'fill'); doc.rect(M, y, CW, h, 'F'); }
+    if (nc) { cor(COR.ncBg, 'fill'); doc.rect(M, y, CW, h, 'F'); cor(COR.nc, 'fill'); doc.rect(M, y, 1, h, 'F'); }
+    fonte('bold', 8.5); cor(COR.verde); doc.text(it.num, XN, y + 4.8);
+    fonte('normal', 9); cor(COR.texto); doc.text(ls, XT, y + 4.8);
+    if (nc) {
+      const nf = nc.fotos.length;
+      fonte('bold', 7.5); cor(COR.nc);
+      doc.text(pt(`Ver ${nc.cod} no Registro de Não Conformidades${nf ? ` (${nf} foto${nf > 1 ? 's' : ''})` : ''}`), XT, y + 4.8 + ls.length * LH(9) + 0.6);
+    }
+    selo(r?.r, XS, y + (h - 5.6) / 2, WS);
+    y += h;
+  }
+
   CHECKLIST.forEach((s) => {
     tituloSecao(`${s.id}. ${s.titulo}`);
-    blocosDaSecao(insp, s).forEach((b) => {
-      if (b.rotulo) {
-        garantir(12);
-        fonte('bold', 9); cor(COR.azul);
-        doc.text(pt(b.rotulo + (b.nomeInst ? ' - ' + b.nomeInst : '')).toUpperCase(), M + 1, y + 3.5);
-        cor(COR.azul, 'draw'); doc.setLineWidth(0.3); doc.line(M, y + 5, W - M, y + 5);
-        y += 7.5;
+    if (insp.secNA[s.id]) {
+      garantir(9);
+      cor(COR.zebra, 'fill'); doc.rect(M, y, CW, 8, 'F');
+      fonte('italic', 9); cor(COR.cinza);
+      doc.text(pt('Item não aplicável a esta propriedade (estrutura inexistente).'), XT - 11, y + 5.2);
+      selo('NA', XS, y + 1.2, WS);
+      y += 12;
+      return;
+    }
+    estruturaSecao(insp, s).forEach((l) => {
+      if (l.multi || l.nome) {
+        garantir(14);
+        cor(COR.azulBg, 'fill'); doc.rect(M, y, CW, 7, 'F');
+        fonte('bold', 9); cor(COR.verdeEscuro);
+        doc.text(pt(`LOCAL: ${l.nome || 'sem identificação'}`), M + 3, y + 4.8);
+        y += 9;
       }
-      if (!b.itens.length) return;
-      b.itens.forEach((it, i) => {
-        const r = insp.resp[it.key];
-        fonte('normal', 9);
-        const ls = linhas(it.texto, WT);
-        const extra = r?.r === 'NC' ? 4.2 : 0;
-        const h = Math.max(7.5, ls.length * LH(9) + 3.5 + extra);
-        garantir(h);
-        if (i % 2 === 0) { cor(COR.zebra, 'fill'); doc.rect(M, y, CW, h, 'F'); }
-        if (r?.r === 'NC') { cor(COR.ncBg, 'fill'); doc.rect(M, y, CW, h, 'F'); cor(COR.nc, 'fill'); doc.rect(M, y, 1, h, 'F'); }
-        fonte('bold', 8.5); cor(COR.verde); doc.text(it.num, XN, y + 4.8);
-        fonte('normal', 9); cor(COR.texto); doc.text(ls, XT, y + 4.8);
-        if (r?.r === 'NC') {
-          const nf = (fotosPor[it.key] || []).length;
-          fonte('bold', 7.5); cor(COR.nc);
-          doc.text(pt(`Ver ${codNC[it.key]} no Registro de Não Conformidades${nf ? ` (${nf} foto${nf > 1 ? 's' : ''})` : ''}`), XT, y + 4.8 + ls.length * LH(9) + 0.6);
+      l.blocos.forEach((b) => {
+        if (b.rotulo) {
+          garantir(12);
+          fonte('bold', 9); cor(COR.azul);
+          doc.text(pt(b.rotulo + (b.nomeInst ? ' - ' + b.nomeInst : '')).toUpperCase(), M + 1, y + 3.5);
+          cor(COR.azul, 'draw'); doc.setLineWidth(0.3); doc.line(M, y + 5, W - M, y + 5);
+          y += 7.5;
         }
-        selo(r?.r, XS, y + (h - 5.6) / 2, WS);
-        y += h;
+        b.itens.forEach(linhaItem);
+        y += 2;
       });
-      y += 2;
     });
     if (s.nota) {
       fonte('italic', 8.5);
@@ -204,12 +224,42 @@ async function gerarPDF(insp, fotos, emissor) {
     fonte('normal', 10); cor(COR.ok);
     doc.text(pt('Nenhuma não conformidade foi registrada nesta inspeção.'), M, y + 4); y += 12;
   }
+  if (ncs.length) {
+    // Plano de ação: visão rápida de quem faz o quê e até quando
+    fonte('bold', 10.5); cor(COR.verdeEscuro); doc.text(pt('Plano de Ação'), M, y + 2); y += 5;
+    const pc = [M, M + 16, M + 30, M + 120, M + 160];
+    const pw = [16, 14, 90, 40, 20];
+    const cabP = ['NC', 'Item', 'Descrição', 'Responsável', 'Prazo'];
+    const cabecalhoPlano = () => {
+      cor(COR.nc, 'fill'); doc.rect(M, y, CW, 6, 'F'); fonte('bold', 7.5); cor([255, 255, 255]);
+      cabP.forEach((c, i) => doc.text(pt(c), pc[i] + 1.5, y + 4.1)); y += 6;
+    };
+    cabecalhoPlano();
+    ncs.forEach((n, i) => {
+      fonte('normal', 7.5);
+      const ld = linhas(n.it.texto, pw[2] - 3), ll = linhas(n.local, pw[2] - 3);
+      const lq = linhas(n.r.quem?.trim() || '-', pw[3] - 3);
+      const h = Math.max(ld.length + ll.length, lq.length) * LH(7.5) + 3;
+      if (y + h > BASE) { novaPagina(); cabecalhoPlano(); }
+      if (i % 2) { cor(COR.zebra, 'fill'); doc.rect(M, y, CW, h, 'F'); }
+      fonte('bold', 7.5); cor(COR.nc); doc.text(n.cod, pc[0] + 1.5, y + 3.8);
+      cor(COR.verde); doc.text(n.it.num, pc[1] + 1.5, y + 3.8);
+      fonte('normal', 7.5); cor(COR.texto); doc.text(ld, pc[2] + 1.5, y + 3.8);
+      cor(COR.cinza); doc.text(ll, pc[2] + 1.5, y + 3.8 + ld.length * LH(7.5));
+      cor(COR.texto); doc.text(lq, pc[3] + 1.5, y + 3.8);
+      fonte('bold', 7.5); cor(n.r.prazo ? COR.nc : COR.cinza); doc.text(pt(n.r.prazo || '-'), pc[4] + 1.5, y + 3.8);
+      y += h;
+    });
+    cor(COR.borda, 'draw'); doc.setLineWidth(0.2); doc.line(M, y, W - M, y);
+    y += 8;
+  }
+
   ncs.forEach((n) => {
     fonte('bold', 10);
     const lsItem = linhas(n.it.texto, CW - 8);
     fonte('normal', 9.5);
     const lsObs = linhas(n.r.obs?.trim() || 'Sem observação registrada.', CW - 8);
-    const hTexto = 9 + lsItem.length * LH(10) + 6 + lsObs.length * LH(9.5) + (n.r.prazo ? 7 : 2);
+    const hTexto = 9 + lsItem.length * LH(10) + 6 + lsObs.length * LH(9.5) + (n.r.prazo ? 6 : 0) + (n.r.quem ? 6 : 0) + 2;
     garantir(hTexto + (n.fotos.length ? 40 : 0)); // mantém o início da NC junto com a 1ª linha de fotos
 
     // cabeçalho da NC
@@ -217,7 +267,7 @@ async function gerarPDF(insp, fotos, emissor) {
     fonte('bold', 10); cor([255, 255, 255]);
     doc.text(n.cod, M + 3, y + 5.2);
     fonte('normal', 9);
-    doc.text(pt(`Item ${n.it.num}  |  ${n.sec.titulo}${n.it.bloco.repetivel ? '  |  ' + n.it.bloco.rotulo + (n.it.bloco.nomeInst ? ' (' + n.it.bloco.nomeInst + ')' : '') : ''}`), M + 22, y + 5.2, { maxWidth: CW - 25 });
+    doc.text(pt(`Item ${n.it.num}  |  ${n.local}`), M + 22, y + 5.2, { maxWidth: CW - 25 });
     y += 10;
     fonte('bold', 10); cor(COR.texto); doc.text(lsItem, M + 2, y + 2); y += lsItem.length * LH(10) + 2.5;
     fonte('bold', 8); cor(COR.cinza); doc.text(pt('OBSERVAÇÕES'), M + 2, y + 2); y += 4.5;
@@ -225,10 +275,16 @@ async function gerarPDF(insp, fotos, emissor) {
     // observação pode ser longa: quebra entre páginas
     lsObs.forEach((l) => { garantir(LH(9.5) + 1); doc.text(l, M + 2, y + 2.5); y += LH(9.5); });
     y += 2;
+    if (n.r.quem?.trim()) {
+      garantir(7);
+      fonte('bold', 8); cor(COR.cinza); doc.text(pt('RESPONSÁVEL PELA EXECUÇÃO: '), M + 2, y + 2.5);
+      fonte('bold', 9); cor(COR.texto); doc.text(pt(n.r.quem.trim()), M + 50, y + 2.5, { maxWidth: CW - 52 });
+      y += 6;
+    }
     if (n.r.prazo) {
       garantir(7);
       fonte('bold', 8); cor(COR.cinza); doc.text(pt('PRAZO PARA ADEQUAÇÃO: '), M + 2, y + 2.5);
-      fonte('bold', 9); cor(COR.nc); doc.text(pt(n.r.prazo), M + 42, y + 2.5);
+      fonte('bold', 9); cor(COR.nc); doc.text(pt(n.r.prazo), M + 50, y + 2.5);
       y += 6;
     }
 
@@ -247,8 +303,7 @@ async function gerarPDF(insp, fotos, emissor) {
           cor(COR.borda, 'draw'); doc.setLineWidth(0.3); doc.rect(xi - 0.5, y - 0.5, dm.w + 1, dm.h + 1, 'S');
           doc.addImage(f.data, 'JPEG', xi, y, dm.w, dm.h, 'f' + f.id, 'FAST');
           fonte('normal', 7.5); cor(COR.cinza);
-          const letra = String.fromCharCode(97 + i + j);
-          doc.text(pt(`Foto ${n.cod}-${letra} - ${dataHoraBR(f.ts)}`), x0 + cw / 2, y + dm.h + 4.2, { align: 'center' });
+          doc.text(pt(`Foto ${n.cod}-${f.letra} - ${dataHoraBR(f.ts)}`), x0 + cw / 2, y + dm.h + 4.2, { align: 'center' });
         });
         y += hl + 2;
       }

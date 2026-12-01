@@ -73,35 +73,25 @@ const Teams = (() => {
   const equipes = async () => (await graph('/me/joinedTeams?$select=id,displayName')).value.sort((a, b) => a.displayName.localeCompare(b.displayName));
   const canais = async (teamId) => (await graph(`/teams/${teamId}/channels?$select=id,displayName`)).value;
 
-  const limparNome = (s) => (s || '').replace(/["*:<>?/\\|#%]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const limparNome = (s) => (s || '').replace(/["*:<>?/\\|#%]/g, '').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120);
 
   async function garantirPasta(driveId, parentId, nome) {
     const enc = encodeURIComponent(nome);
     const existente = await graph(`/drives/${driveId}/items/${parentId}:/${enc}`, { aceitar404: true });
-    if (existente) return existente.id;
+    if (existente) return existente;
     try {
-      const nova = await graph(`/drives/${driveId}/items/${parentId}/children`, {
+      return await graph(`/drives/${driveId}/items/${parentId}/children`, {
         method: 'POST', body: JSON.stringify({ name: nome, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }),
       });
-      return nova.id;
     } catch (e) { // criada em paralelo
-      const de = await graph(`/drives/${driveId}/items/${parentId}:/${enc}`);
-      return de.id;
+      return graph(`/drives/${driveId}/items/${parentId}:/${enc}`);
     }
   }
 
-  /** Envia o PDF para: canal → [subpasta] → [fazenda]. Retorna o driveItem (com webUrl). */
-  async function enviar(blob, nomeArquivo, cfg, fazenda, progresso) {
-    if (!cfg.teamId || !cfg.channelId) throw new Error('Escolha a equipe e o canal em Configurações');
-    const raiz = await graph(`/teams/${cfg.teamId}/channels/${encodeURIComponent(cfg.channelId)}/filesFolder`);
-    const driveId = raiz.parentReference.driveId;
-    let pasta = raiz.id;
-    const partes = (cfg.subpasta || '').split('/').map(limparNome).filter(Boolean);
-    if (cfg.porFazenda && limparNome(fazenda)) partes.push(limparNome(fazenda));
-    for (const p of partes) pasta = await garantirPasta(driveId, pasta, p);
-
-    const sessao = await graph(`/drives/${driveId}/items/${pasta}:/${encodeURIComponent(nomeArquivo)}:/createUploadSession`, {
-      method: 'POST', body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'rename' } }),
+  /** Arquivo grande (PDF): sessão de upload em pedaços. Substitui se já existir. */
+  async function enviarGrande(driveId, pastaId, nome, blob, avancar) {
+    const sessao = await graph(`/drives/${driveId}/items/${pastaId}:/${encodeURIComponent(nome)}:/createUploadSession`, {
+      method: 'POST', body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }),
     });
     const PEDACO = 327680 * 10; // múltiplo de 320 KiB exigido pela API
     let ini = 0, resultado = null;
@@ -112,13 +102,49 @@ const Teams = (() => {
         headers: { 'Content-Range': `bytes ${ini}-${fim - 1}/${blob.size}` },
         body: blob.slice(ini, fim),
       });
-      if (!res.ok && res.status !== 202) throw new Error('Falha no envio (' + res.status + ')');
+      if (!res.ok && res.status !== 202) throw new Error('Falha no envio do PDF (' + res.status + ')');
       if (res.status === 200 || res.status === 201) resultado = await res.json();
+      avancar(fim - ini);
       ini = fim;
-      progresso && progresso(Math.round((ini / blob.size) * 100));
     }
-    return resultado || { webUrl: '' };
+    return resultado || {};
   }
 
-  return { iniciar, pronto, conta, entrar, sair, equipes, canais, enviar };
+  /**
+   * Envia a inspeção organizada assim:
+   *   Canal › [pasta principal] › [Fazenda] › [AAAA-MM-DD] › Relatorio.pdf
+   *                                                       › Fotos › NC-01-a - Item 1.3.jpg …
+   * Reenviar a mesma inspeção substitui o PDF e recria a pasta Fotos (sem deixar fotos antigas).
+   */
+  async function enviarInspecao({ pdfBlob, pdfNome, fotos, cfg, fazenda, data, progresso }) {
+    if (!cfg.teamId || !cfg.channelId) throw new Error('Escolha a equipe e o canal em Configurações');
+    const raiz = await graph(`/teams/${cfg.teamId}/channels/${encodeURIComponent(cfg.channelId)}/filesFolder`);
+    const driveId = raiz.parentReference.driveId;
+    let pasta = raiz;
+    const partes = (cfg.subpasta || '').split('/').map(limparNome).filter(Boolean);
+    partes.push(limparNome(fazenda) || 'Fazenda', data);
+    for (const p of partes) pasta = await garantirPasta(driveId, pasta.id, p);
+
+    const blobsFotos = await Promise.all(fotos.map(async (f) => ({ nome: limparNome(f.nome), blob: await (await fetch(f.data)).blob() })));
+    const total = pdfBlob.size + blobsFotos.reduce((a, f) => a + f.blob.size, 0);
+    let feito = 0;
+    const avancar = (n) => { feito += n; progresso && progresso(Math.min(100, Math.round((feito / total) * 100))); };
+
+    const pdf = await enviarGrande(driveId, pasta.id, pdfNome, pdfBlob, avancar);
+
+    const antiga = await graph(`/drives/${driveId}/items/${pasta.id}:/Fotos`, { aceitar404: true });
+    if (antiga) await graph(`/drives/${driveId}/items/${antiga.id}`, { method: 'DELETE' });
+    if (blobsFotos.length) {
+      const pf = await garantirPasta(driveId, pasta.id, 'Fotos');
+      for (const f of blobsFotos) {
+        await graph(`/drives/${driveId}/items/${pf.id}:/${encodeURIComponent(f.nome)}:/content`, {
+          method: 'PUT', body: f.blob, headers: { 'Content-Type': 'image/jpeg' },
+        });
+        avancar(f.blob.size);
+      }
+    }
+    return { pastaUrl: pasta.webUrl, pdfUrl: pdf.webUrl };
+  }
+
+  return { iniciar, pronto, conta, entrar, sair, equipes, canais, enviarInspecao };
 })();

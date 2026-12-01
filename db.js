@@ -1,16 +1,19 @@
-/* Armazenamento local (IndexedDB): inspeções, fotos e PDFs gerados. Funciona offline. */
+/* Armazenamento local (IndexedDB): inspeções, fotos, PDFs gerados e logos enviadas. Funciona offline. */
 const DB = (() => {
   let dbp;
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open('checklist-ambiental', 1);
+      const req = indexedDB.open('checklist-ambiental', 2);
       req.onupgradeneeded = () => {
         const db = req.result;
-        db.createObjectStore('inspecoes', { keyPath: 'id' });
-        const f = db.createObjectStore('fotos', { keyPath: 'id' });
-        f.createIndex('insp', 'inspId');
-        db.createObjectStore('pdfs', { keyPath: 'inspId' });
+        if (!db.objectStoreNames.contains('inspecoes')) db.createObjectStore('inspecoes', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('fotos')) {
+          const f = db.createObjectStore('fotos', { keyPath: 'id' });
+          f.createIndex('insp', 'inspId');
+        }
+        if (!db.objectStoreNames.contains('pdfs')) db.createObjectStore('pdfs', { keyPath: 'inspId' });
+        if (!db.objectStoreNames.contains('logos')) db.createObjectStore('logos', { keyPath: 'id' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);

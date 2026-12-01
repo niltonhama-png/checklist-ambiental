@@ -46,7 +46,15 @@ Abra o app pelo ícone ao menos uma vez com internet. Depois disso, ele funciona
    - toque em **Entrar com conta Microsoft** (use a conta da profissional, que precisa ser **membro da equipe**);
    - escolha a **Equipe**, o **Canal** e o nome da pasta (padrão: `Relatórios de Inspeção`).
 
-Os PDFs serão salvos em: **Canal → Arquivos → Relatórios de Inspeção → (Nome da fazenda) → Relatorio_Inspecao_Fazenda_AAAA-MM-DD.pdf**
+Cada inspeção fica numa pasta própria:
+
+```
+Canal › Arquivos › Relatórios de Inspeção › Fazenda Boa Vista › 2026-11-28 ›
+    Relatorio_Inspecao_Fazenda_Boa_Vista_2026-11-28.pdf
+    Fotos › NC-01-a - Item 1.3.jpg, NC-01-b - Item 1.3.jpg, NC-02-a - Item 1.29.jpg…
+```
+
+Os nomes das fotos são iguais às legendas do PDF. Se a mesma inspeção for enviada de novo, o PDF é substituído e a pasta Fotos é recriada, sem deixar fotos antigas. Ao finalizar, a profissional escolhe se envia ao Teams ou apenas salva no celular.
 
 > Sem internet no momento de gerar o PDF? O arquivo fica salvo no celular. Quando houver sinal, abra a inspeção e toque em **Enviar para o Teams**.
 
