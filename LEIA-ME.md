@@ -24,6 +24,18 @@ O app precisa estar num endereço `https://` para a câmera, o modo offline e o 
 
 Abra o app pelo ícone ao menos uma vez com internet. Depois disso, ele funciona offline.
 
+### Ícone diferente em cada celular
+
+Cada celular pode ter um ícone. Basta instalar pelo link do ícone desejado:
+
+| Ícone | Link de instalação |
+|---|---|
+| Padrão (Agrohama) | `https://SEU-USUARIO.github.io/checklist-ambiental/?icone=padrao` |
+| **logo icone loren** (fundo oliva) | `https://SEU-USUARIO.github.io/checklist-ambiental/?icone=logo-icone-loren` |
+| logo icone loren (fundo branco) | `https://SEU-USUARIO.github.io/checklist-ambiental/?icone=logo-icone-loren-claro` |
+
+Para trocar o ícone de um celular que já tem o app: **envie antes todas as inspeções pendentes ao Teams**, remova o ícone antigo e instale de novo pelo link novo. Os links também aparecem em ⚙️ Configurações → Ícone do app neste aparelho.
+
 ## 3. Configurar o envio automático ao Teams (feito uma vez, pelo administrador do Microsoft 365)
 
 1. Acesse <https://entra.microsoft.com> e vá em **Identidade → Aplicativos → Registros de aplicativo → Novo registro**.

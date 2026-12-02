@@ -13,6 +13,21 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Check List">
+  <script>
+    /* Ícone por aparelho: cada celular instala pelo seu link (?icone=...). Lista em ICONES_APP (app.js). */
+    (function () {
+      var validos = { 'logo-icone-loren': 1, 'logo-icone-loren-claro': 1 };
+      var p = new URLSearchParams(location.search).get('icone');
+      try {
+        if (p !== null) { if (validos[p]) localStorage.setItem('icone', p); else localStorage.removeItem('icone'); }
+        else p = localStorage.getItem('icone');
+      } catch (e) { /* sem armazenamento: usa só o link */ }
+      if (!p || !validos[p]) return;
+      document.querySelector('link[rel=manifest]').href = 'manifest-' + p + '.json';
+      document.querySelector('link[rel=apple-touch-icon]').href = 'img/' + p + '-180.png';
+      document.querySelector('link[rel=icon]').href = 'img/' + p + '-192.png';
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>

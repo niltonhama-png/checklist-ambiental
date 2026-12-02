@@ -36,6 +36,15 @@ const LOGOS_PADRAO = {
 const LOGOS_INICIAIS = { esq: 'p-agrohama', dir: 'p-loren', cliente: '' };
 const ROTULO_SLOT = { esq: 'Esquerda', dir: 'Direita', cliente: 'Cliente (centro da capa)' };
 
+/* Ícones do app por aparelho (cada um tem manifest-<id>.json e img/<id>-*.png) */
+const ICONES_APP = [
+  { id: '', nome: 'Padrão (Agrohama)', img: 'img/icon-192.png' },
+  { id: 'logo-icone-loren', nome: 'logo icone loren', img: 'img/logo-icone-loren-192.png' },
+  { id: 'logo-icone-loren-claro', nome: 'logo icone loren (claro)', img: 'img/logo-icone-loren-claro-192.png' },
+];
+function iconeDoAparelho() { try { return localStorage.getItem('icone') || ''; } catch (e) { return ''; } }
+const linkInstalacao = (id) => location.origin + location.pathname + (id ? '?icone=' + id : '?icone=padrao');
+
 /* ---------- configuração (localStorage) ---------- */
 function lerConfig() {
   let c = {};
@@ -973,7 +982,17 @@ async function telaConfig() {
            <button class="btn btn-ghost" id="t-sair">Desconectar conta</button>`
         : `<button class="btn btn-azul" id="t-entrar">🔑 Entrar com conta Microsoft</button>`}
     </div>
-    <div class="muted" style="text-align:center">Versão 2.0 · dados salvos neste aparelho</div>
+    <div class="card form-grid">
+      <h3>Ícone do app neste aparelho</h3>
+      <div class="muted">Cada celular pode ter um ícone. Para trocar: envie as inspeções pendentes ao Teams, remova o ícone antigo da tela inicial e instale de novo abrindo o link do ícone desejado.</div>
+      ${ICONES_APP.map((i) => `<div class="icone-op ${iconeDoAparelho() === i.id ? 'on' : ''}">
+        <img src="${i.img}" alt="">
+        <div class="icone-info"><b>${esc(i.nome)}</b>${iconeDoAparelho() === i.id ? '<span class="pill ok">neste aparelho</span>' : ''}
+          <code>${esc(linkInstalacao(i.id))}</code></div>
+        <button class="mini" data-copiar="${esc(linkInstalacao(i.id))}">Copiar</button>
+      </div>`).join('')}
+    </div>
+    <div class="muted" style="text-align:center">Versão 3.0 · dados salvos neste aparelho</div>
   </div>`;
 
   app.onchange = app.oninput = (e) => {
@@ -985,6 +1004,12 @@ async function telaConfig() {
   };
   app.onclick = async (e) => {
     const nav = e.target.closest('[data-nav]'); if (nav) return ir(nav.dataset.nav);
+    const cp = e.target.closest('[data-copiar]');
+    if (cp) {
+      try { await navigator.clipboard.writeText(cp.dataset.copiar); toast('Link copiado'); }
+      catch (err) { prompt('Copie o link:', cp.dataset.copiar); }
+      return;
+    }
     if (e.target.closest('#t-entrar')) {
       if (!CONFIG.teams.clientId || !CONFIG.teams.tenantId) return toast('Preencha os dois IDs primeiro');
       try { await Teams.iniciar(CONFIG.teams, true); localStorage.setItem('voltarPara', '#/config'); await Teams.entrar(); }
