@@ -1,6 +1,6 @@
 /* Service worker: deixa o app funcionando sem internet.
  * Ao alterar qualquer arquivo do app, aumente VERSAO para forçar a atualização nos celulares. */
-const VERSAO = 'checklist-v3';
+const VERSAO = 'checklist-v4';
 const ARQUIVOS = [
   './', 'index.html', 'styles.css', 'manifest.json',
   'checklist.js', 'db.js', 'pdf.js', 'teams.js', 'app.js',

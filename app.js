@@ -605,7 +605,7 @@ async function logosParaPDF(insp) {
 }
 
 /* =========================================================
- * FINALIZAR – dados da empresa, logos, destino e assinaturas
+ * FINALIZAR – dados da empresa, logos e assinaturas
  * ========================================================= */
 async function telaFinalizar() {
   const d = INSP.dados, tot = contarTudo(INSP), pend = tot.total - tot.resp;
@@ -614,9 +614,6 @@ async function telaFinalizar() {
   const slots = slotsAtivos(INSP);
   const infos = {};
   for (const k of ['esq', 'dir', 'cliente']) infos[k] = await infoLogo(slots[k]);
-  const temTeams = teamsConfigurado();
-  if (!INSP.destino) INSP.destino = temTeams && CONFIG.teams.auto ? 'teams' : 'local';
-  const destino = temTeams ? INSP.destino : 'local';
 
   const slotHtml = (k) => {
     const L = infos[k];
@@ -631,7 +628,7 @@ async function telaFinalizar() {
   <div class="wrap">
     <div class="topbar">
       <button class="btn-voltar" data-nav="#/" aria-label="Voltar">‹</button>
-      <h1>Finalizar inspeção<span class="sub">Dados, logos, destino e termo de ciência</span></h1>
+      <h1>Finalizar inspeção<span class="sub">Dados, logos e termo de ciência</span></h1>
     </div>
 
     ${pend ? `<div class="alerta" style="margin-bottom:12px">⚠️ ${pend} ${pend === 1 ? 'item ainda não foi respondido e aparecerá' : 'itens ainda não foram respondidos e aparecerão'} como <b>"Não avaliado"</b> no relatório.</div>` : ''}
@@ -662,16 +659,6 @@ async function telaFinalizar() {
     </div>
 
     <div class="card form-grid">
-      <h3>Destino do relatório</h3>
-      ${temTeams
-        ? `<label class="opcao ${destino === 'teams' ? 'on' : ''}"><input type="radio" name="destino" value="teams" ${destino === 'teams' ? 'checked' : ''}>
-             <span><b>Salvar no celular e enviar para o Teams</b><small>PDF e fotos vão para a pasta do canal ${esc(CONFIG.teams.channelName || '')}</small></span></label>
-           <label class="opcao ${destino === 'local' ? 'on' : ''}"><input type="radio" name="destino" value="local" ${destino === 'local' ? 'checked' : ''}>
-             <span><b>Apenas salvar no celular</b><small>Baixe ou compartilhe o PDF. Dá para enviar ao Teams depois, se precisar.</small></span></label>`
-        : '<div class="muted">O envio ao Teams não está configurado. O relatório será salvo apenas no celular (configure em ⚙️ Configurações).</div>'}
-    </div>
-
-    <div class="card form-grid">
       <h3>Termo de Ciência e Responsabilidade</h3>
       <div class="form-grid duas">
         <div><label class="lbl" for="f-resp">Nome do responsável pela empresa</label><input type="text" id="f-resp" data-d="responsavel" value="${esc(d.responsavel)}" autocomplete="name"></div>
@@ -694,10 +681,6 @@ async function telaFinalizar() {
   };
   app.onchange = (e) => {
     app.oninput(e);
-    if (e.target.name === 'destino') {
-      INSP.destino = e.target.value; salvarDepois();
-      $$('.opcao').forEach((o) => o.classList.toggle('on', o.querySelector('input').checked));
-    }
     if (e.target.id === 'logo-padrao-futuro') {
       CONFIG.logos = e.target.checked ? { modo: INSP.logosModo, slots: { ...INSP.logos } } : null;
       salvarConfig(CONFIG); toast(e.target.checked ? 'Logos salvas como padrão' : 'Padrão restaurado para as próximas');
@@ -799,8 +782,7 @@ async function gerarRelatorio() {
     await DB.put('pdfs', { inspId: INSP.id, blob, nome: nomeArquivo(INSP), geradoEm: Date.now() });
     await salvarJa();
     overlay(false);
-    ir('#/relatorio');
-    if (INSP.destino === 'teams' && teamsConfigurado()) enviarTeams();
+    ir('#/relatorio'); // o envio ao Teams só acontece quando a pessoa toca em "Enviar para o Teams"
   } catch (err) {
     console.error(err); overlay(false); toast('Erro ao gerar PDF: ' + err.message, 6000);
   }
@@ -818,13 +800,13 @@ async function telaRelatorio() {
   const mb = (pdf.blob.size / 1048576).toFixed(1);
   const t = INSP.teams;
   const temTeams = teamsConfigurado();
-  const soLocal = INSP.destino !== 'teams' || !temTeams;
+  const nFotos = listarNCs(INSP, await DB.fotosDa(INSP.id)).reduce((a, n) => a + n.fotos.length, 0);
+  const ios = ehIOS();
 
   const statusTeams = t?.webUrl
     ? `<div class="sucesso">✅ Enviado ao canal em ${dataHoraBR(t.em)}${t.fotos ? ` (PDF + ${t.fotos} foto${t.fotos > 1 ? 's' : ''})` : ''}. <a href="${esc(t.webUrl)}" target="_blank" rel="noopener">Abrir pasta no SharePoint</a></div>`
     : !temTeams ? '<div class="alerta">Envio ao Teams não configurado. Configure em ⚙️ Configurações → Microsoft Teams.</div>'
-    : soLocal ? '<div class="muted">Você escolheu salvar apenas no celular. Se precisar, envie agora.</div>'
-    : '<div class="muted">Ainda não enviado.</div>';
+    : '<div class="muted">Ainda não enviado. O relatório só vai para o Teams quando você tocar no botão abaixo.</div>';
 
   app.innerHTML = `
   <div class="wrap">
@@ -843,9 +825,20 @@ async function telaRelatorio() {
     </div>
 
     <div class="card col">
+      <h3>Fotos na galeria do celular</h3>
+      ${nFotos ? `<button class="btn btn-azul" id="fotos-galeria">🖼️ Salvar ${nFotos} foto${nFotos > 1 ? 's' : ''} na galeria</button>
+        <div class="muted">${ios
+          ? 'Abre o menu do iPhone: toque em <b>“Salvar Imagens”</b> e as fotos vão para o app Fotos.'
+          : 'As fotos são baixadas para o celular e aparecem na galeria, no álbum <b>Download</b>. Se o celular perguntar, permita baixar vários arquivos.'}
+          Os nomes seguem as legendas do PDF (ex.: NC-01-a - Item 1.3).</div>
+        ${!ios && navigator.canShare ? '<button class="btn btn-ghost" id="fotos-compartilhar">📤 Compartilhar fotos</button>' : ''}`
+        : '<div class="muted">Esta inspeção não tem fotos de não conformidades.</div>'}
+    </div>
+
+    <div class="card col">
       <h3>Microsoft Teams</h3>
       <div id="teams-status">${statusTeams}</div>
-      ${temTeams ? `<button class="btn ${soLocal && !t ? 'btn-ghost' : 'btn-pri'}" id="enviar-teams">${t?.webUrl ? '🔁 Enviar novamente' : '☁️ Enviar para o Teams'}</button>` : `<button class="btn btn-ghost" data-nav="#/config">⚙️ Configurar Teams</button>`}
+      ${temTeams ? `<button class="btn btn-pri" id="enviar-teams">${t?.webUrl ? '🔁 Enviar novamente' : '☁️ Enviar para o Teams'}</button>` : `<button class="btn btn-ghost" data-nav="#/config">⚙️ Configurar Teams</button>`}
     </div>
 
     <div class="card col">
@@ -862,7 +855,51 @@ async function telaRelatorio() {
       catch (err) { if (err.name !== 'AbortError') toast('Não foi possível compartilhar: ' + err.message); }
     }
     if (e.target.closest('#enviar-teams')) enviarTeams();
+    if (e.target.closest('#fotos-galeria')) salvarFotosGaleria(ios ? 'compartilhar' : 'baixar');
+    if (e.target.closest('#fotos-compartilhar')) salvarFotosGaleria('compartilhar');
   };
+}
+
+const ehIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** Fotos das não conformidades como arquivos JPG, com os mesmos nomes usados no Teams. */
+async function arquivosDasFotos() {
+  const ncs = listarNCs(INSP, await DB.fotosDa(INSP.id));
+  const out = [];
+  for (const n of ncs) for (const f of n.fotos) {
+    const blob = await (await fetch(f.data)).blob();
+    out.push(new File([blob], nomeFotoTeams(n, f), { type: 'image/jpeg', lastModified: f.ts }));
+  }
+  return out;
+}
+
+/**
+ * Guarda as fotos no celular. Um app web não grava direto na galeria:
+ *  - iPhone: menu de compartilhar → "Salvar Imagens" (vão para o app Fotos);
+ *  - Android: download de cada foto (aparecem na galeria, álbum Download).
+ */
+async function salvarFotosGaleria(modo) {
+  try {
+    const arquivos = await arquivosDasFotos();
+    if (!arquivos.length) return toast('Nenhuma foto para salvar');
+    if (modo === 'compartilhar') {
+      if (!(navigator.canShare && navigator.canShare({ files: arquivos }))) { toast('Este celular não permite compartilhar várias fotos; use o download'); return salvarFotosGaleria('baixar'); }
+      await navigator.share({ files: arquivos, title: `Fotos – ${INSP.dados.fazenda || 'inspeção'}` });
+      return;
+    }
+    toast(`Baixando ${arquivos.length} foto${arquivos.length > 1 ? 's' : ''}…`);
+    for (const f of arquivos) {
+      const url = URL.createObjectURL(f);
+      const a = document.createElement('a');
+      a.href = url; a.download = f.name; a.style.display = 'none';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      await new Promise((r) => setTimeout(r, 450)); // intervalo para o navegador aceitar vários downloads
+    }
+    toast('Fotos salvas no celular ✅');
+  } catch (err) {
+    if (err.name !== 'AbortError') toast('Não foi possível salvar as fotos: ' + err.message, 5000);
+  }
 }
 
 /** Nome do arquivo de cada foto no Teams, igual à legenda do PDF: "NC-01-a - Item 1.3.jpg" */
@@ -978,7 +1015,7 @@ async function telaConfig() {
              <span>📄 Relatorio_Inspecao_Fazenda_Boa_Vista_2026-11-28.pdf</span>
              <span>📁 Fotos › NC-01-a - Item 1.3.jpg, NC-01-b - Item 1.3.jpg…</span>
            </div>
-           <label class="check"><input type="checkbox" data-tmck="auto" ${tm.auto ? 'checked' : ''}> Ao finalizar, deixar “Enviar para o Teams” já selecionado</label>
+           <div class="muted">O relatório só é enviado quando você toca em “Enviar para o Teams”, na tela do relatório gerado.</div>
            <button class="btn btn-ghost" id="t-sair">Desconectar conta</button>`
         : `<button class="btn btn-azul" id="t-entrar">🔑 Entrar com conta Microsoft</button>`}
     </div>
@@ -992,7 +1029,7 @@ async function telaConfig() {
         <button class="mini" data-copiar="${esc(linkInstalacao(i.id))}">Copiar</button>
       </div>`).join('')}
     </div>
-    <div class="muted" style="text-align:center">Versão 3.0 · dados salvos neste aparelho</div>
+    <div class="muted" style="text-align:center">Versão 4.0 · dados salvos neste aparelho</div>
   </div>`;
 
   app.onchange = app.oninput = (e) => {

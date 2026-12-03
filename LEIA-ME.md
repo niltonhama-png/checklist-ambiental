@@ -66,7 +66,13 @@ Canal › Arquivos › Relatórios de Inspeção › Fazenda Boa Vista › 2026-
     Fotos › NC-01-a - Item 1.3.jpg, NC-01-b - Item 1.3.jpg, NC-02-a - Item 1.29.jpg…
 ```
 
-Os nomes das fotos são iguais às legendas do PDF. Se a mesma inspeção for enviada de novo, o PDF é substituído e a pasta Fotos é recriada, sem deixar fotos antigas. Ao finalizar, a profissional escolhe se envia ao Teams ou apenas salva no celular.
+Os nomes das fotos são iguais às legendas do PDF. Se a mesma inspeção for enviada de novo, o PDF é substituído e a pasta Fotos é recriada, sem deixar fotos antigas. **O envio só acontece quando a profissional toca em “Enviar para o Teams”**, na tela do relatório gerado; gerar o PDF não envia nada.
+
+### Fotos na galeria do celular
+
+Na tela do relatório gerado, o botão **“Salvar fotos na galeria”** guarda as fotos das não conformidades no aparelho, com os mesmos nomes do PDF:
+- **iPhone:** abre o menu de compartilhar; toque em **“Salvar Imagens”** e elas vão para o app Fotos.
+- **Android:** as fotos são baixadas e aparecem na galeria, no álbum **Download**. Na primeira vez o Chrome pode perguntar se permite baixar vários arquivos: toque em **Permitir**.
 
 > Sem internet no momento de gerar o PDF? O arquivo fica salvo no celular. Quando houver sinal, abra a inspeção e toque em **Enviar para o Teams**.
 
